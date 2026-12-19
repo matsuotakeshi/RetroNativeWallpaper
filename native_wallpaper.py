@@ -116,8 +116,12 @@ WAIT_TIMEOUT = 258
 DESKTOP_POLL_SECONDS = 0.25
 DESKTOP_SETTLE_SECONDS = 0.5
 REBUILD_DESKTOP = object()
+ERROR_ALREADY_EXISTS = 183
+create_mutex = ct.WinDLL("kernel32", use_last_error=True).CreateMutexW
+create_mutex.argtypes, create_mutex.restype = [ct.c_void_p, wt.BOOL, wt.LPCWSTR], wt.HANDLE
 
 for name, result, args in (
+    ("GetConsoleWindow", wt.HWND, []),
     ("CreateEventW", wt.HANDLE, [ct.c_void_p, wt.BOOL, wt.BOOL, wt.LPCWSTR]),
     ("OpenEventW", wt.HANDLE, [wt.DWORD, wt.BOOL, wt.LPCWSTR]),
     ("SetEvent", wt.BOOL, [wt.HANDLE]),
@@ -659,6 +663,8 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
     parent, icons = layout.parent, layout.icons
     multi_monitor = bool(config.get("multi_monitor", True))
     monitors, child_rects = layout.monitors, layout.child_rects
+    console = bool(KERNEL.GetConsoleWindow())
+    worker_flags = subprocess.CREATE_NEW_PROCESS_GROUP if console else subprocess.CREATE_NO_WINDOW
     sizes = [(width, height) for _, _, width, height in child_rects]
     fps, rows, cap, brightness, pause_when_covered = display_settings(config)
     grid_settings = {"max_rows": min(rows or 4, 4), "per_monitor": cap}
@@ -745,7 +751,7 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
             if not getattr(sys, "frozen", False):
                 command.extend(("-u", str(Path(__file__).resolve())))
             command.extend(("--worker", str(spec_path)))
-            pending_worker = subprocess.Popen(command, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+            pending_worker = subprocess.Popen(command, creationflags=worker_flags)
             if not saver._assign_worker_to_job(job, pending_worker):
                 raise RuntimeError(f"Could not assign wallpaper tile {index + 1} to its Job.")
             workers.append(pending_worker)
@@ -798,7 +804,7 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                 if list_dialog.closed:
                     list_dialog = None
             tray_reload = stop.take_reload()
-            shortcut = console_shortcut() if not (pause_reason or stop.dialog_open() or tray_reload) else None
+            shortcut = console_shortcut() if console and not (pause_reason or stop.dialog_open() or tray_reload) else None
             if shortcut == "lists":
                 if list_dialog is None:
                     visible = [game_by_tile[index] for index, proc in enumerate(workers)
@@ -937,6 +943,21 @@ def main():
     args = parser.parse_args()
     if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
         parser.error("--seconds must be a finite positive number")
+    instance = create_mutex(None, False, "Local\\RetroNativeWallpaper.Supervisor")
+    if not instance:
+        raise ct.WinError(ct.get_last_error())
+    duplicate = ct.get_last_error() == ERROR_ALREADY_EXISTS
+    try:
+        if duplicate:
+            from ui_text import tr
+            print(f"[wallpaper] {tr('壁紙はすでに起動しています。')}", file=sys.stderr, flush=True)
+            return
+        supervise(args)
+    finally:
+        KERNEL.CloseHandle(instance)
+
+
+def supervise(args):
     profile = args.profile.resolve()
     config_path = initialize_profile(profile)
     from ui_text import configure

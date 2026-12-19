@@ -173,6 +173,8 @@ class SettingsDialog:
         if wallpaper:
             ttk.Button(outer, text=_tr('お気に入り設定…'),
                        command=lambda: self.launch_management('favorites')).pack(anchor='w', pady=(12, 0))
+            from wallpaper_startup import add_startup_controls
+            add_startup_controls(outer, self.app_dir)
         else:
             management = ttk.LabelFrame(outer, text=_tr('管理画面・一覧更新'), padding=10)
             management.pack(fill='x', pady=(12, 8))
