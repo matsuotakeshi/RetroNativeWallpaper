@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from settings_store import (SettingsDocument, GENERAL, TITLE, GROUP, WEIGHTS, DISABLED,
+from settings_store import (SettingsDocument, GENERAL, TITLE, GROUP, WEIGHTS, DISABLED, WALLPAPER_BRIGHTNESS,
                             display_values, group_options, group_rows)
 
 SYSTEM_NAMES = {
@@ -92,7 +92,7 @@ class SettingsDialog:
             style.theme_use('vista')
         outer = ttk.Frame(root, padding=14)
         outer.pack(fill='both', expand=True)
-        ttk.Label(outer, text=_tr('設定は次回の壁紙起動から反映されます。') if wallpaper
+        ttk.Label(outer, text=_tr('保存した設定は次回起動、またはコンソールのCtrl+Dで反映されます。') if wallpaper
                   else _tr('設定は次回のスクリーンセーバー起動から反映されます。')).pack(anchor='w')
         ttk.Label(outer, text=str(document.path), wraplength=760, foreground='#555555').pack(anchor='w', pady=(3, 10))
         notebook = ttk.Notebook(outer)
@@ -105,8 +105,8 @@ class SettingsDialog:
             (_tr('グループ表示'), GROUP, _tr('非同期表示を有効にした全画面起動で抽選します。割合は 50:50 や 15:85 のように指定できます。\n上限 FPS は全般の上限との小さい方です。枠数・負荷上限・グループ構成は既存設定を維持します。')),
         )
         if wallpaper:
-            general = tuple(replace(field, label=WALLPAPER_FIELDS[field.path[0]] or field.label)
-                            for field in GENERAL if field.path[0] in WALLPAPER_FIELDS)
+            general = (*[replace(field, label=WALLPAPER_FIELDS[field.path[0]] or field.label)
+                         for field in GENERAL if field.path[0] in WALLPAPER_FIELDS], WALLPAPER_BRIGHTNESS)
             values[('overlay', 'enabled')] = document.data.get('overlay', {}).get('enabled', False)
             pages = ((_tr('全般'), general,
                       _tr('モニターの解像度とゲームの縦横比を起動時に取得します。縦の最大行数は4です。')),
@@ -264,7 +264,9 @@ class SettingsDialog:
                         self.catalog_needs_update = True
             self.system_editor.refresh_labels()
             self.system_editor.refresh_inherited(self.document.data)
-            text = _tr('{v0}ファイルを保存しました。次回起動から反映します。', v0=len(saved)) if saved else _tr('変更はありません。')
+            saved_label = ('{v0}ファイルを保存しました。壁紙はCtrl+Dでも設定を読み直せます。' if self.wallpaper
+                           else '{v0}ファイルを保存しました。次回起動から反映します。')
+            text = _tr(saved_label, v0=len(saved)) if saved else _tr('変更はありません。')
             if self.catalog_needs_update:
                 text += _tr(' ROM検索条件を変更したため「ROM一覧を更新」を実行してください。')
             self.status.set(text)

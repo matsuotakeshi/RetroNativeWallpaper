@@ -7,6 +7,7 @@ from ctypes import wintypes as wt
 from itertools import zip_longest
 import json
 import math
+import msvcrt
 import os
 from pathlib import Path
 import signal
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 
 from desktop_launch import _object_name
 from diagnostic_io import _DiagnosticStream
@@ -24,6 +26,7 @@ from rom_catalog import scan_roms
 from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grids
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
+from wallpaper_lists import WallpaperListDialog, WallpaperLists
 from worker_workspace import WorkerWorkspace
 
 
@@ -66,6 +69,8 @@ SIGNATURES = {
     "GetUserObjectInformationW": (wt.BOOL, wt.HANDLE, ct.c_int, ct.c_void_p,
                                   wt.DWORD, ct.POINTER(wt.DWORD)),
     "MessageBoxW": (ct.c_int, wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT),
+    "SystemParametersInfoW": (wt.BOOL, wt.UINT, wt.UINT, ct.c_void_p, wt.UINT),
+    "UnregisterClassW": (wt.BOOL, wt.LPCWSTR, wt.HINSTANCE),
 }
 for name, (result, *args) in SIGNATURES.items():
     function = getattr(USER, name)
@@ -89,18 +94,94 @@ MB_ICONQUESTION = 0x0020
 MB_DEFBUTTON2 = 0x0100
 MB_SETFOREGROUND = 0x00010000
 IDYES = 6
+SPI_GETSCREENSAVERRUNNING = 0x0072
+PBT_APMSUSPEND = 0x0004
+SYNCHRONIZE = 0x00100000
+WAIT_TIMEOUT = 258
+
+for name, result, args in (
+    ("CreateEventW", wt.HANDLE, [ct.c_void_p, wt.BOOL, wt.BOOL, wt.LPCWSTR]),
+    ("OpenEventW", wt.HANDLE, [wt.DWORD, wt.BOOL, wt.LPCWSTR]),
+    ("SetEvent", wt.BOOL, [wt.HANDLE]),
+    ("ResetEvent", wt.BOOL, [wt.HANDLE]),
+    ("WaitForSingleObject", wt.DWORD, [wt.HANDLE, wt.DWORD]),
+):
+    function = getattr(KERNEL, name)
+    function.restype, function.argtypes = result, args
+
+
+def input_desktop_name():
+    desktop = USER.OpenInputDesktop(0, False, 1)  # DESKTOP_READOBJECTS
+    if not desktop:
+        return None
+    try:
+        return _object_name(USER, desktop)
+    finally:
+        USER.CloseDesktop(desktop)
 
 
 def require_default_input_desktop():
-    desktop = USER.OpenInputDesktop(0, False, 1)  # DESKTOP_READOBJECTS
-    if not desktop:
-        raise RuntimeError("OpenInputDesktop failed. An unlocked desktop is required.")
-    try:
-        name = _object_name(USER, desktop)
-        if name.casefold() != "default":
-            raise RuntimeError(f"The input desktop is {name}. An unlocked desktop is required.")
-    finally:
-        USER.CloseDesktop(desktop)
+    name = input_desktop_name()
+    if not name or name.casefold() != "default":
+        raise RuntimeError(f"The input desktop is {name}. An unlocked desktop is required.")
+
+
+class WallpaperPowerWindow(saver.GDIWindow):
+    """A hidden top-level window receives interactive-session power broadcasts."""
+
+    def __init__(self):
+        super().__init__(preview_mode=True, hide_cursor=False)
+        self._class_name = f"RetroNativeWallpaperPower_{uuid.uuid4().hex}"
+        self.display_inactive = False
+        self.suspended = False
+
+    def _show_created_window(self):
+        guid = (ct.c_ubyte * 16).from_buffer_copy(saver.SESSION_DISPLAY_GUID)
+        self.power_notification = saver.user32.RegisterPowerSettingNotification(self.hwnd, ct.byref(guid), 0)
+        if not self.power_notification:
+            raise RuntimeError("Could not register for display power notifications.")
+
+    def _proc(self, hwnd, msg, wparam, lparam):
+        if msg == saver.WM_DESTROY:
+            self._unregister_power_notification()
+            return 0
+        if msg == saver.WM_POWERBROADCAST:
+            if wparam == saver.PBT_POWERSETTINGCHANGE and lparam:
+                setting = ct.cast(lparam, ct.POINTER(saver.PowerBroadcastSetting)).contents
+                if bytes(setting.guid) == saver.SESSION_DISPLAY_GUID and setting.length == 4:
+                    self.display_inactive = setting.state in (0, 2)
+            elif wparam == PBT_APMSUSPEND:
+                self.suspended = True
+            elif wparam in (saver.PBT_APMRESUMEAUTOMATIC, saver.PBT_APMRESUMESUSPEND):
+                self.suspended = False
+            return 1
+        return super()._proc(hwnd, msg, wparam, lparam)
+
+    def close(self):
+        super().close()
+        USER.UnregisterClassW(self._class_name, KERNEL.GetModuleHandleW(None))
+
+    def pause_reason(self):
+        self.pump()
+        if self.display_inactive or self.suspended:
+            return "display power"
+        running = wt.BOOL()
+        name = input_desktop_name()
+        if not name or name.casefold() != "default":
+            return "screen saver or inactive desktop"
+        if USER.SystemParametersInfoW(SPI_GETSCREENSAVERRUNNING, 0, ct.byref(running), 0) and running.value:
+            return "screen saver"
+        return None
+
+
+def console_shortcut():
+    if not msvcrt.kbhit():
+        return None
+    key = msvcrt.getwch()
+    if key in ("\0", "\xe0"):
+        msvcrt.getwch()
+        return None
+    return {"\x04": "reload", "\x0c": "lists"}.get(key)  # Ctrl+D / Ctrl+L
 
 
 def desktop_monitors(multi_monitor=True):
@@ -161,7 +242,7 @@ def monitor_child_rect(parent, monitor):
 
 
 class WallpaperWindow(saver.GDIWindow):
-    def __init__(self, *, insert_after, tile_index, geometry, aspect_path, **kwargs):
+    def __init__(self, *, insert_after, tile_index, geometry, aspect_path, brightness, **kwargs):
         super().__init__(preview_mode=True, **kwargs)
         self._class_name = "RetroNativeWallpaperWindow"
         self.insert_after = insert_after
@@ -171,6 +252,7 @@ class WallpaperWindow(saver.GDIWindow):
         self.aspect_reported = False
         self.layout_ready = False
         self.wallpaper_visible = False
+        self.brightness_alpha = round(255 * (100 - brightness) / 100)
 
     def _prepare_window_geometry(self):
         geometry = super()._prepare_window_geometry()
@@ -189,7 +271,7 @@ class WallpaperWindow(saver.GDIWindow):
         # The disabled window is shown only after an actual game frame is painted.
 
     def begin_composite(self):
-        if self.aspect_reported and not self.layout_ready and self.geometry.rectangle(self.tile_index) is not None:
+        if self.aspect_reported and self.geometry.rectangle(self.tile_index) is not None:
             resize_tile(saver, self, self.geometry, self.tile_index)
             self.layout_ready = True
         super().begin_composite()
@@ -211,6 +293,8 @@ class WallpaperWindow(saver.GDIWindow):
     def present(self):
         if not self.layout_ready:
             return
+        if self.brightness_alpha:
+            self.draw_fade_black(self.brightness_alpha)
         super().present()
         if not self.wallpaper_visible and getattr(self, "_startup_unfaded_slots", ()):
             flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
@@ -226,15 +310,35 @@ def worker(spec_path):
     USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     geometry = Geometry(spec["wallpaper_geometry"])
+    active = None
 
     def create_window(**kwargs):
         return WallpaperWindow(insert_after=spec["insert_after"], tile_index=spec["index"],
-                               geometry=geometry, aspect_path=spec_path.with_suffix(".aspect"), **kwargs)
+                               geometry=geometry, aspect_path=spec_path.with_suffix(".aspect"),
+                               brightness=spec["brightness"], **kwargs)
+
+    def wait_until_active(win):
+        status = KERNEL.WaitForSingleObject(active, 0)
+        if status == 0:
+            return False
+        while status == WAIT_TIMEOUT:
+            win.pump()
+            if win.should_close or not USER.IsWindow(spec["parent"]):
+                saver.hard_exit_process(0)
+            status = KERNEL.WaitForSingleObject(active, 50)
+        if status != 0:
+            raise RuntimeError("Could not wait for wallpaper playback to resume.")
+        return True
 
     try:
+        active = KERNEL.OpenEventW(SYNCHRONIZE, False, spec["playback_event"])
+        if not active:
+            raise RuntimeError("Could not open the wallpaper playback event.")
         with wallpaper_logging(spec.get("log")):
-            run_slot(saver, spec_path, window_factory=create_window)
+            run_slot(saver, spec_path, window_factory=create_window, wait_until_active=wait_until_active)
     finally:
+        if active:
+            KERNEL.CloseHandle(active)
         geometry.close()
 
 
@@ -258,12 +362,12 @@ def wallpaper_title_key(system, rom):
     return system["id"], title.casefold()
 
 
-def wallpaper_fill_candidates(games, limit, scanned):
+def wallpaper_fill_candidates(games, limit, scanned, lists):
     systems = {system["_config_path"]: system for system, _ in games if system.get("rom_dir")}
     seen = {wallpaper_title_key(system, rom) for system, rom in games}
     used_paths = {rom for _, rom in games}
-    catalogs = [scanned[key] if key in scanned else sorted(
-        scan_roms(system), key=lambda path: str(path).casefold()) for key, system in systems.items()]
+    catalogs = [scanned[key] if key in scanned else lists.order_catalog(system, sorted(
+        scan_roms(system), key=lambda path: str(path).casefold())) for key, system in systems.items()]
     extras = []
     for group in zip_longest(*catalogs):
         for system, rom in zip(systems.values(), group):
@@ -295,9 +399,20 @@ def wallpaper_logging(path):
             sys.stdout, sys.stderr = stdout, stderr
 
 
-def run_wallpaper(games, seconds, profile, config, scanned, log_path):
+def display_settings(config):
     from settings_store import FIELDS
-    require_default_input_desktop()
+    values = (("independent_max_fps", 30), ("tile_rows", 0),
+              ("max_slots_per_monitor", MAX_TILES), ("wallpaper_brightness", 100))
+    return [FIELDS[(key,)].parse(config.get(key, default)) for key, default in values]
+
+
+def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_settings):
+    if (input_desktop_name() or "").casefold() != "default":
+        print("[wallpaper] waiting for the normal desktop before starting", flush=True)
+        while (input_desktop_name() or "").casefold() != "default":
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(0.2)
     USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
     parent, icons = desktop_layer()
     multi_monitor = bool(config.get("multi_monitor", True))
@@ -306,10 +421,8 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
         raise RuntimeError(f"The wallpaper requires between 1 and {MAX_TILES} active monitors.")
     child_rects = [monitor_child_rect(parent, monitor) for monitor in monitors]
     sizes = [(width, height) for _, _, width, height in child_rects]
-    fps = FIELDS[("independent_max_fps",)].parse(config.get("independent_max_fps", 30))
-    rows = FIELDS[("tile_rows",)].parse(config.get("tile_rows", 0)) or 4
-    cap = FIELDS[("max_slots_per_monitor",)].parse(config.get("max_slots_per_monitor", MAX_TILES))
-    grid_settings = {"max_rows": min(rows, 4), "per_monitor": cap}
+    fps, rows, cap, brightness = display_settings(config)
+    grid_settings = {"max_rows": min(rows or 4, 4), "per_monitor": cap}
     if scanned:
         games = games[:cap * len(monitors)]
     elif len(games) > cap * len(monitors):
@@ -323,7 +436,10 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
     stop_requested = False
     approved = threading.Event()
     dialog = None
+    list_dialog = None
     geometry = None
+    active = None
+    power = None
 
     def request_stop(_signum, _frame):
         nonlocal stop_requested
@@ -333,12 +449,26 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
     try:
         workspace = WorkerWorkspace()
         geometry = Geometry()
+        power = WallpaperPowerWindow()
+        power.create()
+        playback_event = f"Local\\RNSWallpaperPlayback_{uuid.uuid4().hex}"
+        active = KERNEL.CreateEventW(None, True, False, playback_event)
+        if not active:
+            raise RuntimeError("Could not create the wallpaper playback event.")
+        pause_reason = power.pause_reason()
+        paused_at = time.monotonic() if pause_reason else None
+        if not pause_reason and not KERNEL.SetEvent(active):
+            raise RuntimeError("Could not start wallpaper playback.")
         cfg = dict(config, cycle_enabled=False, fade_enabled=False, independent_max_fps=fps,
                    save_dir=str(profile / "save"), overlay={"enabled": False, **config.get("overlay", {})})
         for key in ("system_dir", "assets_dir"):
             if cfg.get(key):
                 cfg[key] = str((profile / cfg[key]).resolve())
         aspect_paths = []
+        game_by_tile = []
+        launch_deadlines = []
+        startup_timeout = max(1, float(config.get("worker_start_hang_timeout_seconds", 45)))
+        failed = set()
         tile_indices = [[] for _ in monitors]
 
         def launch(system, rom, monitor_index):
@@ -350,6 +480,7 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
             spec = dict(system=system, rom=str(rom), index=index, cfg=cfg, parent=parent,
                         insert_after=icons, rect=(x, y, 1, 1),
                         wallpaper_geometry=geometry.tag, title=rom.stem, log=log_path,
+                        brightness=brightness, playback_event=playback_event,
                         duration=0, gate=str(gate), hide_cursor=False, content_dir=str(workspace.path))
             spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
             command = [sys.executable]
@@ -362,6 +493,8 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
             workers.append(pending_worker)
             pending_worker = None
             aspect_paths.append(spec_path.with_suffix(".aspect"))
+            game_by_tile.append((system, rom))
+            launch_deadlines.append(time.monotonic() + startup_timeout)
             gate.touch()  # The core starts only after its worker belongs to the Job.
             tile_indices[monitor_index].append(index)
 
@@ -373,12 +506,25 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
                 launch(system, rom, monitor_index)
             start = end
         print(f"[wallpaper] monitors={monitors} parent={parent} icon_layer={icons}; "
-              "Ctrl+C opens the stop confirmation", flush=True)
-        deadline = time.monotonic() + seconds if seconds is not None else math.inf
+              f"brightness={brightness}%; Ctrl+C confirms stop; Ctrl+D reloads settings and systems; "
+              "Ctrl+L opens ROM lists", flush=True)
         next_monitor_check = time.monotonic() + 0.5
         layout_published = False
         grids = None
         while time.monotonic() < deadline and not approved.is_set():
+            reason = power.pause_reason()
+            if reason != pause_reason:
+                update = KERNEL.ResetEvent if reason else KERNEL.SetEvent
+                if not update(active):
+                    raise RuntimeError("Could not change the wallpaper playback state.")
+                print(f"[wallpaper] {'paused: ' + reason if reason else 'resumed'}", flush=True)
+                if reason and paused_at is None:
+                    paused_at = time.monotonic()
+                elif not reason and paused_at is not None:
+                    delay = time.monotonic() - paused_at
+                    launch_deadlines[:] = [deadline + delay for deadline in launch_deadlines]
+                    paused_at = None
+                pause_reason = reason
             if stop_requested:
                 stop_requested = False
                 if dialog is None or not dialog.is_alive():
@@ -387,29 +533,74 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
             if not USER.IsWindow(parent) or (icons and not USER.IsWindow(icons)):
                 print("[wallpaper] Explorer desktop changed; stopping", flush=True)
                 break
+            if pause_reason:
+                time.sleep(0.1)
+                continue
+            if list_dialog is not None:
+                list_dialog.pump()
+                if list_dialog.closed:
+                    list_dialog = None
+            shortcut = console_shortcut() if dialog is None or not dialog.is_alive() else None
+            if shortcut == "lists":
+                if list_dialog is None:
+                    visible = [game_by_tile[index] for index, proc in enumerate(workers)
+                               if layout_published and proc.poll() is None and aspect_paths[index].is_file()]
+                    try:
+                        list_dialog = WallpaperListDialog(profile, visible)
+                    except (OSError, RuntimeError, ValueError) as exc:
+                        print(f"[wallpaper] could not open ROM lists: {exc}", flush=True)
+                else:
+                    list_dialog.root.lift()
+            if shortcut == "reload":
+                try:
+                    updated = reload_settings()
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                    print(f"[wallpaper] reload failed; continuing: {exc}", flush=True)
+                else:
+                    print("[wallpaper] reloading settings and system selection", flush=True)
+                    return updated
             now = time.monotonic()
             if now >= next_monitor_check:
                 if desktop_monitors(multi_monitor) != monitors:
                     print("[wallpaper] monitor configuration changed; stopping", flush=True)
                     break
                 next_monitor_check = now + 0.5
-            for index, proc in enumerate(workers, 1):
+            for index, proc in enumerate(workers):
                 status = proc.poll()
-                if status is not None:
-                    raise RuntimeError(f"Wallpaper tile {index} exited (code {status}).")
-            if not layout_published and all(path.is_file() for path in aspect_paths):
-                aspects = [float(path.read_text(encoding="ascii")) for path in aspect_paths]
+                if (status is None and not layout_published and now >= launch_deadlines[index]
+                        and not aspect_paths[index].is_file()):
+                    proc.kill()
+                    proc.wait(timeout=5)
+                    status = "first-frame timeout"
+                if status is not None and index not in failed:
+                    if not scanned:
+                        raise RuntimeError(f"Wallpaper tile {index + 1} exited (code {status}).")
+                    failed.add(index)
+                    for indices in tile_indices:
+                        if index in indices:
+                            indices.remove(index)
+                            break
+                    system, rom = game_by_tile[index]
+                    print(f"[wallpaper] skipped {system['id']} / {rom.name} (code {status})", flush=True)
+                    layout_published = False
+            living = [index for index in range(len(workers)) if index not in failed]
+            if not living:
+                raise RuntimeError("No enabled game could be started.")
+            if not layout_published and all(aspect_paths[index].is_file() for index in living):
+                aspects = {index: float(aspect_paths[index].read_text(encoding="ascii")) for index in living}
                 if grids is None:
                     seed_aspects = [[aspects[index] for index in indices] for indices in tile_indices]
-                    grids = wallpaper_grids(sizes, seed_aspects, MAX_TILES, **grid_settings)
+                    limit = MAX_TILES - len(failed)
+                    grids = wallpaper_grids(sizes, seed_aspects, limit, **grid_settings)
                     wanted = sum(columns * rows for columns, rows in grids)
-                    if wanted > len(games):
-                        extras = wallpaper_fill_candidates(games, wanted - len(games), scanned)
-                        available = len(games) + len(extras)
+                    if wanted > len(living):
+                        extras = wallpaper_fill_candidates(games, wanted - len(living), scanned,
+                                                           WallpaperLists(profile))
+                        available = len(living) + len(extras)
                         if available < len(monitors):
                             # With fewer titles than displays, reuse titles only
                             # for the otherwise empty monitors.
-                            extras.extend([games[0]] * (len(monitors) - available))
+                            extras.extend([game_by_tile[living[0]]] * (len(monitors) - available))
                             available = len(monitors)
                         if available < wanted:
                             grids = wallpaper_grids(sizes, seed_aspects, available, **grid_settings)
@@ -419,12 +610,25 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
                             for _ in range(missing):
                                 system, rom = next(candidates)
                                 launch(system, rom, monitor_index)
-                    if len(workers) > len(aspects):
+                    if len(workers) - len(failed) > len(aspects):
                         continue  # Wait for the extra games before sizing the cells.
-                rects = [None] * len(workers)
+                for monitor_index, indices in enumerate(tile_indices):
+                    if not indices:
+                        donor = max(tile_indices, key=len)
+                        if len(donor) > 1:
+                            indices.append(donor.pop())
+                        elif len(workers) < MAX_TILES:
+                            system, rom = game_by_tile[living[0]]
+                            launch(system, rom, monitor_index)
+                if len(workers) - len(failed) > len(aspects):
+                    continue
+                rects = [(0, 0, 1, 1)] * len(workers)
                 for monitor_index, (columns, rows) in enumerate(grids):
                     x, y, width, height = child_rects[monitor_index]
                     indices = tile_indices[monitor_index]
+                    if not indices:
+                        continue
+                    rows = min(rows, len(indices))
                     monitor_aspects = [aspects[index] for index in indices]
                     for index, (left, top, w, h) in zip(indices, build_wallpaper_slots(
                             width, height, monitor_aspects, rows=rows), strict=True):
@@ -438,7 +642,7 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
     finally:
         try:
             if workspace is not None:
-                workspace.cleanup(KERNEL, job, pending_worker, assigned=False)
+                workspace.cleanup(KERNEL, job, pending_worker, assigned=False, keep_locked_files=True)
         finally:
             try:
                 close_job(KERNEL, job)
@@ -446,6 +650,12 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
                 signal.signal(signal.SIGINT, previous_handler)
                 if geometry is not None:
                     geometry.close()
+                if active:
+                    KERNEL.CloseHandle(active)
+                if power is not None:
+                    power.close()
+                if list_dialog is not None:
+                    list_dialog.close()
     print("[wallpaper] stopped", flush=True)
 
 
@@ -465,17 +675,29 @@ def main():
     if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
         parser.error("--seconds must be a finite positive number")
     profile = args.profile.resolve()
-    config = load_config(initialize_profile(profile))
+    config_path = initialize_profile(profile)
     from ui_text import configure
-    configure(config)
-    log_path = None
-    if config.get("log_output_enabled") is True:
-        logs = profile_path(profile, "logs")
-        logs.mkdir(exist_ok=True)
-        log_path = str(logs / f"wallpaper-{os.getpid()}-{time.time_ns()}.log")
-    with wallpaper_logging(log_path):
+
+    def reload_settings():
+        config = load_config(config_path)
+        display_settings(config)
+        if not isinstance(config.get("overlay", {}), dict):
+            raise ValueError("overlay must be a JSON object.")
         games, scanned = configured_games(profile, config, args.system_config, args.rom, MAX_TILES)
-        run_wallpaper(games, args.seconds, profile, config, scanned, log_path)
+        return config, games, scanned
+
+    settings = reload_settings()
+    deadline = time.monotonic() + args.seconds if args.seconds is not None else math.inf
+    while settings is not None and time.monotonic() < deadline:
+        config, games, scanned = settings
+        configure(config)
+        log_path = None
+        if config.get("log_output_enabled") is True:
+            logs = profile_path(profile, "logs")
+            logs.mkdir(exist_ok=True)
+            log_path = str(logs / f"wallpaper-{os.getpid()}-{time.time_ns()}.log")
+        with wallpaper_logging(log_path):
+            settings = run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_settings)
 
 
 if __name__ == "__main__":

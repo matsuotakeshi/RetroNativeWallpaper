@@ -101,7 +101,8 @@ GROUP = (
     Field(('single_system_mode', 'grouped_weight'), 'グループ表示の割合', 50),
     Field(('single_system_mode', 'max_fps'), 'グループ表示の上限 FPS', 25, minimum=1),
 )
-FIELDS = {field.path: field for field in (*GENERAL, *TITLE, *GROUP)}
+WALLPAPER_BRIGHTNESS = Field(('wallpaper_brightness',), '壁紙の輝度（%）', 100, 'int', 0, 100)
+FIELDS = {field.path: field for field in (*GENERAL, *TITLE, *GROUP, WALLPAPER_BRIGHTNESS)}
 WEIGHTS = (GROUP[1].path, GROUP[2].path)
 DISABLED = ('single_system_mode', 'disabled_systems')
 

@@ -6,6 +6,7 @@ import unittest
 from launch_options import load_config
 from settings_store import SettingsDocument
 from wallpaper_config import configured_games, initialize_profile, systems_directory
+from wallpaper_lists import WallpaperLists
 
 
 class WallpaperConfigurationTests(unittest.TestCase):
@@ -53,3 +54,27 @@ class WallpaperConfigurationTests(unittest.TestCase):
             (root / "RetroNativeSaver.scr").touch()
             with self.assertRaisesRegex(ValueError, "outside"):
                 initialize_profile(root)
+
+    def test_registered_lists_affect_wallpaper_selection(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            roms = root / "roms"
+            systems = root / "systems"
+            roms.mkdir()
+            systems.mkdir()
+            first, second = roms / "First.nes", roms / "Second.nes"
+            first.touch()
+            second.touch()
+            system = {"id": "nes", "name": "NES", "core": "nes.dll",
+                      "rom_dir": "roms", "extensions": [".nes"]}
+            (systems / "nes.json").write_text(json.dumps(system), encoding="utf-8")
+            lists = WallpaperLists(root)
+            lists.toggle_favorite(system, second)
+            games, _ = configured_games(root, {}, [], [], 64)
+            self.assertEqual(games[0][1], second.resolve())
+            lists.toggle_blacklist(system, second)
+            games, _ = configured_games(root, {}, [], [], 64)
+            self.assertEqual(games[0][1], first.resolve())
+            lists.toggle_blacklist(system, second)
+            games, _ = configured_games(root, {}, [], [], 64)
+            self.assertEqual(games[0][1], second.resolve())

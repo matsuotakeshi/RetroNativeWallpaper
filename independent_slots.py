@@ -110,7 +110,7 @@ def select_slot(index, systems, catalogs, cfg, occupied, favorites, banned, susp
     return system, rng.choice(unique or pool)
 
 
-def run_slot(api, spec_path, *, window_factory=None):
+def run_slot(api, spec_path, *, window_factory=None, wait_until_active=None):
     """One native core, one child window, one cycle. Always terminate without DLL teardown."""
     spec = json.loads(Path(spec_path).read_text(encoding='utf-8'))
     api.init_runtime_trace_from_env()
@@ -145,6 +145,8 @@ def run_slot(api, spec_path, *, window_factory=None):
         win.saver_controls = controls
     if startup.measure("tile_window_create", win.create) is False:
         api.hard_exit_process(0)
+    if wait_until_active is not None:
+        wait_until_active(win)
     with tempfile.TemporaryDirectory(prefix='rns_tile_', dir=spec['content_dir'],
                                      ignore_cleanup_errors=True) as folder:
         core, av, _, _ = api.start_slot_with_retry(index, system, rom, [system],
@@ -162,6 +164,13 @@ def run_slot(api, spec_path, *, window_factory=None):
                 print(f"[independent] slot={index+1} exit reason={win.exit_reason}", flush=True)
                 api.write_runtime_trace('SLOT_USER_EXIT', slot=index + 1)
                 api.hard_exit_process(0)
+            if wait_until_active is not None:
+                paused_at = time.monotonic()
+                if wait_until_active(win):
+                    resumed = time.monotonic()
+                    pacer.next_run = pacer.next_display = resumed
+                    if start is not None:
+                        start += resumed - paused_at
             if geometry is not None:
                 from tile_layout import resize_tile
                 resize_tile(api, win, geometry, index)
