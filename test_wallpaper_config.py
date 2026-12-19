@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from favorites import save_favorites
 from launch_options import load_config
 from settings_store import SettingsDocument
 from wallpaper_config import configured_games, initialize_profile, systems_directory
@@ -78,3 +79,29 @@ class WallpaperConfigurationTests(unittest.TestCase):
             lists.toggle_blacklist(system, second)
             games, _ = configured_games(root, {}, [], [], 64)
             self.assertEqual(games[0][1], second.resolve())
+
+    def test_startup_input_stays_with_the_matching_rom_in_seeds_and_catalogs(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "systems").mkdir()
+            machine = root / "systems/nes.json"
+            machine.write_text(json.dumps({"id": "nes", "name": "NES", "core": "nes.dll",
+                                           "rom_dir": ".", "extensions": [".nes"]}), encoding="utf-8")
+            first, second, normal = (root / f"{name}.nes" for name in ("A", "B", "C"))
+            for rom in (first, second, normal):
+                rom.touch()
+            sequence = [{"delay_seconds": 2, "device": "keyboard", "key": "Enter"},
+                        {"delay_seconds": 3, "device": "joypad", "key": "Start"}]
+            save_favorites(root / "favorites.json", {"items": [
+                {"system": "nes", "rom": str(first)},
+                {"system": "nes", "rom": str(second), "startup_input": sequence},
+            ]})
+            games, catalogs = configured_games(root, {}, [], [], 1)
+            self.assertEqual(games[0][1], first)
+            self.assertNotIn("_favorite_startup_input", games[0][0])
+            entries = {rom: system for system, rom in next(iter(catalogs.values()))}
+            self.assertEqual(entries[second]["_favorite_startup_input"], sequence)
+            self.assertNotIn("_favorite_startup_input", entries[normal])
+            games, _ = configured_games(root, {}, [machine], [second, normal], 2)
+            self.assertEqual(games[0][0]["_favorite_startup_input"], sequence)
+            self.assertNotIn("_favorite_startup_input", games[1][0])

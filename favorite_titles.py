@@ -6,24 +6,27 @@ from pathlib import Path
 from title_metadata import title_key, title_database, load_titles, display_title
 
 
-def rom_rows(app_dir, system, titles):
+def rom_rows(app_dir, system, titles, *, scan=None):
     folder = Path(os.path.expandvars(str(system.get('rom_dir', app_dir))))
     if not folder.is_absolute():
         folder = Path(app_dir) / folder
     if not folder.is_dir():
         raise FileNotFoundError(_tr('ROMフォルダーが見つかりません: {v0}', v0=folder))
-    extensions = {str(e).casefold() for e in system.get('extensions', ['.zip', '.7z'])}
-    paths = folder.rglob('*') if system.get('recursive', True) else folder.iterdir()
-    rows = [(display_title(p, titles), str(p.relative_to(folder)), str(p))
-            for p in paths if p.suffix.casefold() in extensions and p.is_file()]
+    if scan is None:
+        extensions = {str(e).casefold() for e in system.get('extensions', ['.zip', '.7z'])}
+        entries = folder.rglob('*') if system.get('recursive', True) else folder.iterdir()
+        paths = (p for p in entries if p.suffix.casefold() in extensions and p.is_file())
+    else:
+        paths = scan(dict(system, rom_dir=str(folder)))
+    rows = [(display_title(p, titles), str(p.relative_to(folder)), str(p)) for p in paths]
     return sorted(rows, key=lambda r: (r[0].casefold(), r[1].casefold()))
 
 
-def choose_roms(parent, app_dir, system, titles):
+def choose_roms(parent, app_dir, system, titles, *, scan=None):
     import tkinter as tk
     from tkinter import ttk, messagebox
     try:
-        rows = rom_rows(app_dir, system, titles)
+        rows = rom_rows(app_dir, system, titles, scan=scan)
     except OSError as exc:
         messagebox.showerror(_tr('ROMを読み込めません'), str(exc), parent=parent)
         return []
@@ -96,6 +99,9 @@ def choose_roms(parent, app_dir, system, titles):
     dialog.protocol('WM_DELETE_WINDOW', close)
     refresh()
     search.focus_set()
+    previous_grab = parent.grab_current()
     dialog.grab_set()
     parent.wait_window(dialog)
+    if previous_grab is not None and previous_grab.winfo_exists():
+        previous_grab.grab_set()
     return result

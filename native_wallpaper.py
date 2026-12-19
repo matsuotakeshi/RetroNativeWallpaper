@@ -366,17 +366,21 @@ def wallpaper_fill_candidates(games, limit, scanned, lists):
     systems = {system["_config_path"]: system for system, _ in games if system.get("rom_dir")}
     seen = {wallpaper_title_key(system, rom) for system, rom in games}
     used_paths = {rom for _, rom in games}
-    catalogs = [scanned[key] if key in scanned else lists.order_catalog(system, sorted(
+    catalogs = [scanned[key] if key in scanned else lists.catalog_games(system, sorted(
         scan_roms(system), key=lambda path: str(path).casefold())) for key, system in systems.items()]
     extras = []
     for group in zip_longest(*catalogs):
-        for system, rom in zip(systems.values(), group):
-            if rom is None or wallpaper_title_key(system, rom) in seen:
+        for game in group:
+            if game is None:
+                continue
+            system, rom = game
+            title = wallpaper_title_key(system, rom)
+            if title in seen:
                 continue
             path = rom.resolve()
             if path in used_paths:
                 continue
-            seen.add(wallpaper_title_key(system, rom))
+            seen.add(title)
             used_paths.add(path)
             extras.append((system, path))
             if len(extras) == limit:

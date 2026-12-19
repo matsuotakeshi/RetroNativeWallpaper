@@ -26,12 +26,15 @@ class WallpaperLists:
         return any(_rom_in_name_map(self.blacklist, key, rom.name)
                    for key in (system["id"], system.get("name", system["id"])))
 
-    def order_catalog(self, system, paths):
+    def catalog_games(self, system, paths):
+        if "_favorite_startup_input" in system:
+            system = system.copy()
+            del system["_favorite_startup_input"]
         available = [path for path in paths if not self.blocked(system, path)]
-        preferred = [path for _, path in favorite_candidates(
-            [system], {system["id"]: available}, self.favorites, log=lambda _: None)]
-        preferred_set = set(preferred)
-        return preferred + [path for path in available if path not in preferred_set]
+        preferred = favorite_candidates(
+            [system], {system["id"]: available}, self.favorites, log=lambda _: None)
+        preferred_paths = {path for _, path in preferred}
+        return preferred + [(system, path) for path in available if path not in preferred_paths]
 
     def favorite(self, system, rom):
         return bool(favorite_candidates([system], {system["id"]: [rom]},

@@ -80,6 +80,14 @@ def prepare_system(system, base):
     return system
 
 
+def wallpaper_systems(root, systems_dir):
+    for system in load_system_configs(systems_dir):
+        if not system.get("enabled", True) or system.get("render_backend", "software") != "software":
+            continue
+        if system.get("rom_dir") and system.get("core"):
+            yield prepare_system(system, root)
+
+
 def configured_games(root, config, explicit_systems, explicit_roms, limit):
     """Return the seed games and any scanned catalogs for wallpaper auto-fill."""
     from wallpaper_lists import WallpaperLists
@@ -105,29 +113,26 @@ def configured_games(root, config, explicit_systems, explicit_roms, limit):
                 print(f"[wallpaper] blacklist excludes {system['id']} / {rom.name}", flush=True)
                 if not system.get("rom_dir"):
                     continue
-                replacement = next((path for candidate in lists.order_catalog(system, scan_roms(system))
+                replacement = next(((machine, path) for machine, candidate in lists.catalog_games(system, scan_roms(system))
                                     if (path := candidate.resolve()) not in used_roms), None)
                 if replacement is None:
                     continue
-                rom = replacement
-                used_roms.add(rom)
-            games.append((system, rom))
+                games.append(replacement)
+                used_roms.add(replacement[1])
+            else:
+                games.extend(lists.catalog_games(system, [rom]))
         if not games:
             raise ValueError("No requested ROM could be used after applying the wallpaper blacklist.")
         return games, {}
 
     games = []
     catalogs = {}
-    for system in load_system_configs(systems_directory(root, config)):
-        if not system.get("enabled", True) or system.get("render_backend", "software") != "software":
-            continue
-        system = prepare_system(system, root)
-        if not system.get("rom_dir") or not system.get("core"):
-            continue
-        paths = lists.order_catalog(system, sorted(scan_roms(system), key=lambda path: str(path).casefold()))
-        if paths:
-            catalogs[system["_config_path"]] = paths
-            games.append((system, paths[0].resolve()))
+    for system in wallpaper_systems(root, systems_directory(root, config)):
+        catalog = lists.catalog_games(system, sorted(scan_roms(system), key=lambda path: str(path).casefold()))
+        if catalog:
+            catalogs[system["_config_path"]] = catalog
+            machine, path = catalog[0]
+            games.append((machine, path.resolve()))
             if len(games) == limit:
                 break
     if not games:

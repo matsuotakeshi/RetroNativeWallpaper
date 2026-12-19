@@ -131,31 +131,41 @@ def favorite_candidates(systems, catalogs, data, log=print):
     return result
 
 
-def show_favorites_editor(app_dir, systems_dir, favorites_path):
+def show_favorites_editor(app_dir, systems_dir, favorites_path, *, parent=None, wallpaper=False):
     import tkinter as tk
     from tkinter import ttk, filedialog, messagebox
 
-    root = tk.Tk()
-    root.title(_tr('Retro Native Saver — お気に入り設定'))
+    root = tk.Tk() if parent is None else tk.Toplevel(parent)
+    if parent is not None:
+        root.transient(parent)
+    root.title(_tr('RetroNativeWallpaper — お気に入り設定') if wallpaper
+               else _tr('Retro Native Saver — お気に入り設定'))
     root.geometry('1160x670')
     root.minsize(950, 540)
     try:
         data, original = load_favorites_snapshot(favorites_path)
-        systems = []
-        for path in sorted(Path(systems_dir).glob('*.json')):
-            system = json.loads(path.read_text(encoding='utf-8-sig'))
-            if system.get('enabled', True):
-                systems.append(system)
+        if wallpaper:
+            from wallpaper_config import wallpaper_systems
+            from rom_catalog import scan_roms
+            systems = list(wallpaper_systems(app_dir, systems_dir))
+        else:
+            systems = []
+            for path in sorted(Path(systems_dir).glob('*.json')):
+                system = json.loads(path.read_text(encoding='utf-8-sig'))
+                if system.get('enabled', True):
+                    systems.append(system)
+        title_maps = {str(s['id']).casefold(): load_titles(app_dir, s) for s in systems}
     except Exception as exc:
         messagebox.showerror(_tr('設定を読み込めません'), str(exc), parent=root)
         root.destroy()
         return
-    title_maps = {str(s['id']).casefold(): load_titles(app_dir, s) for s in systems}
     frame = ttk.Frame(root, padding=16)
     frame.pack(fill='both', expand=True)
     enabled = tk.BooleanVar(value=data['enabled'])
-    ttk.Checkbutton(frame, text=_tr('毎サイクル、お気に入りからランダムに1本を必ず選ぶ'), variable=enabled).pack(anchor='w')
-    ttk.Label(frame, text=_tr('先頭の1枠に表示します。残りの枠は通常のランダム表示です。')).pack(anchor='w', pady=(4, 12))
+    ttk.Checkbutton(frame, text=_tr('お気に入りを有効にする') if wallpaper
+                    else _tr('毎サイクル、お気に入りからランダムに1本を必ず選ぶ'), variable=enabled).pack(anchor='w')
+    ttk.Label(frame, text=_tr('機種を選び、ROM一覧から追加してください。ブラックリストへの登録が優先されます。') if wallpaper
+              else _tr('先頭の1枠に表示します。残りの枠は通常のランダム表示です。')).pack(anchor='w', pady=(4, 12))
     row = ttk.Frame(frame)
     row.pack(fill='x')
     ttk.Label(row, text=_tr('機種：')).pack(side='left')
@@ -203,7 +213,9 @@ def show_favorites_editor(app_dir, systems_dir, favorites_path):
             return
         system = systems[choice.current()]
         folder = Path(system.get('rom_dir', app_dir))
-        if title_database(system):
+        if wallpaper:
+            paths = choose_roms(root, app_dir, system, title_maps[str(system['id']).casefold()], scan=scan_roms)
+        elif title_database(system):
             paths = choose_roms(root, app_dir, system, title_maps.get(str(system['id']).casefold(), {}))
         else:
             paths = filedialog.askopenfilenames(parent=root, title=_tr('お気に入りにするROMを選択（複数選択可）'),
@@ -259,7 +271,9 @@ def show_favorites_editor(app_dir, systems_dir, favorites_path):
             return False
         dirty = False
         data['enabled'] = enabled.get()
-        messagebox.showinfo(_tr('保存しました'), _tr('次の表示サイクルから反映されます。'), parent=root)
+        messagebox.showinfo(_tr('保存しました'),
+                            _tr('保存した設定は次回起動、またはコンソールのCtrl+Dで反映されます。') if wallpaper
+                            else _tr('次の表示サイクルから反映されます。'), parent=root)
         return True
 
     def close():
@@ -269,17 +283,26 @@ def show_favorites_editor(app_dir, systems_dir, favorites_path):
                 return
         root.destroy()
 
-    ttk.Button(row, text=_tr('ROMを追加…'), command=add).pack(side='left')
+    ttk.Button(row, text=_tr('ROM一覧から追加…') if wallpaper else _tr('ROMを追加…'),
+               command=add, state='disabled' if wallpaper and not systems else 'normal').pack(side='left')
+    if wallpaper and not systems:
+        ttk.Label(row, text=_tr('機種別設定で機種を有効にし、ROMフォルダーとコアを設定してください。')).pack(side='left', padx=8)
     buttons = ttk.Frame(frame)
     buttons.pack(side='bottom', fill='x', before=area)
     ttk.Button(buttons, text=_tr('自動入力を適用'), command=apply_input).pack(side='left', padx=(0,8))
     ttk.Button(buttons, text=_tr('選択した項目を削除'), command=remove).pack(side='left')
     ttk.Button(buttons, text=_tr('閉じる'), command=close).pack(side='right')
     ttk.Button(buttons, text=_tr('保存'), command=save).pack(side='right', padx=8)
-    ttk.Label(frame, text=_tr('お気に入り枠ではブラックリストを無視します。負荷上限・起動条件・実行中の障害隔離は維持します。\n全件利用できない場合は通常表示を続け、理由をログに記録します。')).pack(anchor='w', pady=(12, 0))
+    if not wallpaper:
+        ttk.Label(frame, text=_tr('お気に入り枠ではブラックリストを無視します。負荷上限・起動条件・実行中の障害隔離は維持します。\n全件利用できない場合は通常表示を続け、理由をログに記録します。')).pack(anchor='w', pady=(12, 0))
     refresh()
     root.protocol('WM_DELETE_WINDOW', close)
-    root.mainloop()
+    if parent is None:
+        root.mainloop()
+    else:
+        root.wait_visibility()
+        root.grab_set()
+        parent.wait_window(root)
 
 
 from resource_policy import _resource_group_usage_from_picks, _resource_group_can_add

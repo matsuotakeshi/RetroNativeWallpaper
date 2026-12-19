@@ -168,7 +168,10 @@ class SettingsDialog:
                                                   wallpaper=wallpaper)
         ttk.Label(outer, text=_tr('言語の変更は「適用／OK」で保存後、画面を開き直すと反映されます。'), wraplength=820).pack(anchor='w', pady=(6, 0))
         self.management_buttons = {}
-        if not wallpaper:
+        if wallpaper:
+            ttk.Button(outer, text=_tr('お気に入り設定…'),
+                       command=lambda: self.launch_management('favorites')).pack(anchor='w', pady=(12, 0))
+        else:
             management = ttk.LabelFrame(outer, text=_tr('管理画面・一覧更新'), padding=10)
             management.pack(fill='x', pady=(12, 8))
             for action, label in (('favorites', _tr('お気に入り・キー入力…')), ('rom_lists', _tr('ブラック／ホワイトリスト…')), ('catalog', _tr('ROM一覧を更新'))):
@@ -300,6 +303,14 @@ class SettingsDialog:
             if choice is None or (choice and not self.apply()):
                 return
         try:
+            if self.wallpaper:
+                from favorites import show_favorites_editor
+                from launch_options import load_config
+                from wallpaper_config import profile_path, systems_directory
+                systems_dir = systems_directory(self.app_dir, load_config(self.document.path))
+                show_favorites_editor(self.app_dir, systems_dir, profile_path(self.app_dir, "favorites.json"),
+                                      parent=self.root, wallpaper=True)
+                return
             environment = {key: value for key, value in os.environ.items() if not key.startswith('RNS_')}
             process = subprocess.Popen(management_command(self.app_dir, self.document.path, action),
                 cwd=self.app_dir, env=environment, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
