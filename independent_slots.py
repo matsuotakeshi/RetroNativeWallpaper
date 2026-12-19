@@ -110,7 +110,7 @@ def select_slot(index, systems, catalogs, cfg, occupied, favorites, banned, susp
     return system, rng.choice(unique or pool)
 
 
-def run_slot(api, spec_path):
+def run_slot(api, spec_path, *, window_factory=None):
     """One native core, one child window, one cycle. Always terminate without DLL teardown."""
     spec = json.loads(Path(spec_path).read_text(encoding='utf-8'))
     api.init_runtime_trace_from_env()
@@ -126,7 +126,8 @@ def run_slot(api, spec_path):
             api.hard_exit_process(FAILED)
         time.sleep(.02)
     startup.point("tile_gate_wait_end", slot=index + 1)
-    win = api.GDIWindow(fullscreen=False, parent_hwnd=spec['parent'],
+    create_window = window_factory or api.GDIWindow
+    win = create_window(fullscreen=False, parent_hwnd=spec['parent'],
                         mouse_exit_threshold=int(cfg.get('mouse_exit_threshold', 12)),
                         hide_cursor=spec['hide_cursor'], embedded_rect=spec['rect'])
     if cfg.get('_single_system_rendering', False):
