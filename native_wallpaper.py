@@ -1,4 +1,4 @@
-"""Run one or four silent libretro games behind the primary desktop's icons."""
+"""Run silent libretro games behind the primary desktop's icons."""
 
 import argparse
 import ctypes as ct
@@ -15,8 +15,9 @@ import time
 from desktop_launch import _object_name
 from independent_slots import run_slot
 from process_cleanup import close_job
-from screen_layout import build_windowed_slots
+from screen_layout import build_wallpaper_slots
 from system_config import read_system_config
+from tile_layout import Geometry, MAX_TILES, resize_tile
 from worker_workspace import WorkerWorkspace
 
 
@@ -145,10 +146,16 @@ def primary_child_rect(parent, width, height):
 
 
 class WallpaperWindow(saver.GDIWindow):
-    def __init__(self, *, insert_after, **kwargs):
+    def __init__(self, *, insert_after, tile_index, geometry, aspect_path, **kwargs):
         super().__init__(preview_mode=True, **kwargs)
         self._class_name = "RetroNativeWallpaperWindow"
         self.insert_after = insert_after
+        self.tile_index = tile_index
+        self.geometry = geometry
+        self.aspect_path = aspect_path
+        self.aspect_reported = False
+        self.layout_ready = False
+        self.wallpaper_visible = False
 
     def _prepare_window_geometry(self):
         geometry = super()._prepare_window_geometry()
@@ -166,27 +173,48 @@ class WallpaperWindow(saver.GDIWindow):
             raise ct.WinError(ct.get_last_error())
         # The disabled window is shown only after an actual game frame is painted.
 
+    def begin_composite(self):
+        if self.aspect_reported and not self.layout_ready and self.geometry.rectangle(self.tile_index) is not None:
+            resize_tile(saver, self, self.geometry, self.tile_index)
+            self.layout_ready = True
+        super().begin_composite()
+
+    def draw_frame_to_rect(self, frame_bytes, src_w, src_h, src_pitch, pixel_format,
+                           display_aspect, *rect, **kwargs):
+        aspect = display_aspect if math.isfinite(display_aspect) and display_aspect > 0 else src_w / src_h
+        if not self.aspect_reported:
+            temporary = self.aspect_path.with_suffix(".tmp")
+            temporary.write_text(str(aspect), encoding="ascii")
+            temporary.replace(self.aspect_path)
+            self.aspect_reported = True
+        super().draw_frame_to_rect(frame_bytes, src_w, src_h, src_pitch, pixel_format, aspect, *rect, **kwargs)
+
     def present(self):
+        if not self.layout_ready:
+            return
         super().present()
-        if not getattr(self, "wallpaper_visible", False) and getattr(self, "_startup_unfaded_slots", ()):
+        if not self.wallpaper_visible and getattr(self, "_startup_unfaded_slots", ()):
             flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
             if not USER.SetWindowPos(self.hwnd, self.insert_after, 0, 0, 0, 0, flags):
                 raise ct.WinError(ct.get_last_error())
             self.wallpaper_visible = True
-            print(f"[wallpaper] tile={self.tile_number} first frame shown hwnd={self.hwnd}", flush=True)
+            print(f"[wallpaper] tile={self.tile_index + 1} first frame shown hwnd={self.hwnd}", flush=True)
 
 
 def worker(spec_path):
     # Keep the same DPI context for the geometry calculated by the owner.
     USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    geometry = Geometry(spec["wallpaper_geometry"])
 
     def create_window(**kwargs):
-        window = WallpaperWindow(insert_after=spec["insert_after"], **kwargs)
-        window.tile_number = spec["index"] + 1
-        return window
+        return WallpaperWindow(insert_after=spec["insert_after"], tile_index=spec["index"],
+                               geometry=geometry, aspect_path=spec_path.with_suffix(".aspect"), **kwargs)
 
-    run_slot(saver, spec_path, window_factory=create_window)
+    try:
+        run_slot(saver, spec_path, window_factory=create_window)
+    finally:
+        geometry.close()
 
 
 def confirm_stop(approved):
@@ -209,7 +237,6 @@ def run_wallpaper(games, seconds):
     parent, icons = desktop_layer()
     dimensions = primary_rect()
     origin_x, origin_y, width, height = primary_child_rect(parent, *dimensions)
-    rects = build_windowed_slots(width, height, len(games))
     job = saver._create_worker_job_object()
     if not job:
         raise RuntimeError("Could not create the wallpaper worker Job.")
@@ -219,6 +246,7 @@ def run_wallpaper(games, seconds):
     stop_requested = False
     approved = threading.Event()
     dialog = None
+    geometry = None
 
     def request_stop(_signum, _frame):
         nonlocal stop_requested
@@ -227,13 +255,17 @@ def run_wallpaper(games, seconds):
     previous_handler = signal.signal(signal.SIGINT, request_stop)
     try:
         workspace = WorkerWorkspace()
+        geometry = Geometry()
         gate = workspace.path / "start"
         cfg = {"cycle_enabled": False, "fade_enabled": False,
                "overlay": {"enabled": False}, "independent_max_fps": 30}
-        for index, ((system, rom), (x, y, tile_width, tile_height)) in enumerate(zip(games, rects)):
+        aspect_paths = []
+        for index, (system, rom) in enumerate(games):
             spec_path = workspace.path / f"tile-{index + 1}.json"
+            aspect_paths.append(spec_path.with_suffix(".aspect"))
             spec = dict(system=system, rom=str(rom), index=index, cfg=cfg, parent=parent,
-                        insert_after=icons, rect=(origin_x + x, origin_y + y, tile_width, tile_height),
+                        insert_after=icons, rect=(origin_x, origin_y, 1, 1),
+                        wallpaper_geometry=geometry.tag,
                         duration=0, gate=str(gate), hide_cursor=False, content_dir=str(workspace.path))
             spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
             command = [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(spec_path)]
@@ -247,6 +279,7 @@ def run_wallpaper(games, seconds):
         print(f"[wallpaper] primary={dimensions} workers={','.join(str(p.pid) for p in workers)} "
               f"parent={parent} icon_layer={icons}; Ctrl+C opens the stop confirmation", flush=True)
         deadline = time.monotonic() + seconds if seconds is not None else math.inf
+        layout_published = False
         while time.monotonic() < deadline and not approved.is_set():
             if stop_requested:
                 stop_requested = False
@@ -263,6 +296,14 @@ def run_wallpaper(games, seconds):
                 status = proc.poll()
                 if status is not None:
                     raise RuntimeError(f"Wallpaper tile {index} exited (code {status}).")
+            if not layout_published and all(path.is_file() for path in aspect_paths):
+                aspects = [float(path.read_text(encoding="ascii")) for path in aspect_paths]
+                rects = build_wallpaper_slots(width, height, aspects)
+                geometry.publish([(origin_x + x, origin_y + y, w, h) for x, y, w, h in rects])
+                row_sizes = [sum(rect[1] == y for rect in rects) for y in sorted({r[1] for r in rects})]
+                print(f"[wallpaper] rows={row_sizes} aspects={[round(a, 3) for a in aspects]} "
+                      f"rects={rects}", flush=True)
+                layout_published = True
             time.sleep(0.1)
     finally:
         try:
@@ -273,6 +314,8 @@ def run_wallpaper(games, seconds):
                 close_job(KERNEL, job)
             finally:
                 signal.signal(signal.SIGINT, previous_handler)
+                if geometry is not None:
+                    geometry.close()
     print("[wallpaper] stopped", flush=True)
 
 
@@ -284,13 +327,13 @@ def main():
     parser.add_argument("--system-config", required=True, type=Path, action="append",
                         help="One shared system JSON or one per ROM in the same order")
     parser.add_argument("--rom", required=True, type=Path, action="append",
-                        help="Specify once for full-screen or four times for a 2x2 layout")
+                        help="Specify once for full-screen, or repeat for up to four rows")
     parser.add_argument("--seconds", type=float, help="Stop automatically after this many seconds")
     args = parser.parse_args()
     if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
         parser.error("--seconds must be a finite positive number")
-    if len(args.rom) not in (1, 4):
-        parser.error("Specify either one ROM or four different ROMs.")
+    if len(args.rom) > MAX_TILES:
+        parser.error(f"Specify at most {MAX_TILES} different ROMs.")
     if len(args.system_config) not in (1, len(args.rom)):
         parser.error("Specify one shared system config or one per ROM.")
     roms = [rom.resolve() for rom in args.rom]
