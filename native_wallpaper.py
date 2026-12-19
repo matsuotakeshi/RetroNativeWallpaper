@@ -29,6 +29,7 @@ from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
 from wallpaper_lists import WallpaperListDialog, WallpaperLists
+from wallpaper_pause import PlaybackRules, WindowsPlaybackState
 from wallpaper_tray import NotificationIcon, TRAY_MESSAGE
 from wallpaper_visibility import DesktopVisibility
 from worker_workspace import WorkerWorkspace
@@ -667,6 +668,8 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
     worker_flags = subprocess.CREATE_NEW_PROCESS_GROUP if console else subprocess.CREATE_NO_WINDOW
     sizes = [(width, height) for _, _, width, height in child_rects]
     fps, rows, cap, brightness, pause_when_covered = display_settings(config)
+    rules = PlaybackRules.from_config(config)
+    state = WindowsPlaybackState(USER, KERNEL) if rules.desktop_only or rules.apps or rules.battery or rules.remote else None
     grid_settings = {"max_rows": min(rows or 4, 4), "per_monitor": cap}
     capacity = cap * len(monitors)
     if len(games) > capacity:
@@ -692,7 +695,9 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
         active = KERNEL.CreateEventW(None, True, False, playback_event)
         if not active:
             raise RuntimeError("Could not create the wallpaper playback event.")
-        pause_reason = power.pause_reason()
+        session_reason = power.pause_reason()
+        rule_reason = rules.reason(state, layout) if state is not None and not session_reason else None
+        pause_reason = session_reason or rule_reason
         paused_at = time.monotonic() if pause_reason else None
         if not pause_reason and not KERNEL.SetEvent(active):
             raise RuntimeError("Could not start wallpaper playback.")
@@ -772,11 +777,14 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
         print(f"[wallpaper] monitors={list(monitors)} shell_pid={layout.shell_pid} parent={parent} icon_layer={icons}; "
               f"brightness={brightness}%; Ctrl+C confirms stop; Ctrl+D reloads settings and systems; "
               "Ctrl+L opens ROM lists", flush=True)
+        if pause_reason:
+            print(f"[wallpaper] paused: {pause_reason}", flush=True)
         next_monitor_check = time.monotonic() + DESKTOP_POLL_SECONDS
         layout_published = False
         grids = None
         while time.monotonic() < deadline and not stop.poll():
-            reason = power.pause_reason()
+            previous_session_reason = session_reason
+            session_reason = power.pause_reason()
             now = time.monotonic()
             check_monitors = now >= next_monitor_check
             if (power.layout_revision != revision or check_monitors
@@ -785,6 +793,9 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     print("[wallpaper] desktop layout changed; rebuilding wallpaper", flush=True)
                     return REBUILD_DESKTOP
                 next_monitor_check = now + DESKTOP_POLL_SECONDS
+            if state is not None and not session_reason and (check_monitors or previous_session_reason):
+                rule_reason = rules.reason(state, layout)
+            reason = session_reason or rule_reason
             if visibility is not None and not reason and (check_monitors or pause_reason):
                 refresh_coverage()
             if reason != pause_reason:
@@ -804,7 +815,7 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                 if list_dialog.closed:
                     list_dialog = None
             tray_reload = stop.take_reload()
-            shortcut = console_shortcut() if console and not (pause_reason or stop.dialog_open() or tray_reload) else None
+            shortcut = console_shortcut() if console and not (session_reason or stop.dialog_open() or tray_reload) else None
             if shortcut == "lists":
                 if list_dialog is None:
                     visible = [game_by_tile[index] for index, proc in enumerate(workers)
@@ -965,6 +976,7 @@ def supervise(args):
     def reload_settings():
         config = load_config(config_path)
         display_settings(config)
+        PlaybackRules.from_config(config)
         if not isinstance(config.get("overlay", {}), dict):
             raise ValueError("overlay must be a JSON object.")
         games, scanned = configured_games(profile, config, args.system_config, args.rom, MAX_TILES)

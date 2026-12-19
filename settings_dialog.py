@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 from settings_store import (SettingsDocument, GENERAL, TITLE, GROUP, WEIGHTS, DISABLED, WALLPAPER_BRIGHTNESS,
-                            WALLPAPER_PAUSE_COVERED,
+                            WALLPAPER_PAUSE_COVERED, WALLPAPER_PLAYBACK,
                             display_values, group_options, group_rows)
 
 SYSTEM_NAMES = {
@@ -79,6 +79,7 @@ class SettingsDialog:
         configure(document.data)
         self.root, self.app_dir, self.document = root, Path(app_dir), document
         self.variables, self.initial, self.controls = {}, {}, {}
+        self.texts = {}
         self.member_variables = []
         self.processes = {}
         self.catalog_needs_update = False
@@ -112,7 +113,9 @@ class SettingsDialog:
             values[('overlay', 'enabled')] = document.data.get('overlay', {}).get('enabled', False)
             pages = ((_tr('全般'), general,
                       _tr('モニターの解像度とゲームの縦横比を起動時に取得します。縦の最大行数は4です。')),
-                     pages[1])
+                     pages[1],
+                     (_tr('再生条件'), WALLPAPER_PLAYBACK,
+                      _tr('各条件を個別に選べます。条件を満たすと全モニターを一時停止します。\n指定アプリには notepad.exe のようにEXE名を入力します。')))
         for label, fields, note in pages:
             page = self.scroll_page(notebook, label)
             ttk.Label(page, text=note, wraplength=700, foreground='#555555').grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 12))
@@ -124,6 +127,15 @@ class SettingsDialog:
                     var = tk.BooleanVar(root, value=(raw is True) if strict else bool(raw))
                     control = ttk.Checkbutton(page, text=_tr(field.label), variable=var)
                     control.grid(row=row, column=0, columnspan=2, sticky='w', pady=6)
+                elif field.kind == 'executables':
+                    ttk.Label(page, text=_tr(field.label)).grid(row=row, column=0, sticky='nw', pady=5, padx=(0, 20))
+                    text = '\n'.join(map(str, raw)) if isinstance(raw, (list, tuple)) else str(raw)
+                    control = tk.Text(page, height=4, width=37, undo=True)
+                    control.insert('1.0', text)
+                    control.grid(row=row, column=1, sticky='ew', pady=5)
+                    self.texts[field.path] = self.controls[field.path] = control
+                    self.initial[field.path] = text
+                    continue
                 else:
                     text = ('' if field.kind == 'path' and raw is None else
                             format(raw, '.15g') if isinstance(raw, (int, float)) and not isinstance(raw, bool) else str(raw))
@@ -217,8 +229,12 @@ class SettingsDialog:
         notebook.winfo_toplevel().bind('<MouseWheel>', wheel, add='+')
         return page
 
+    def control_values(self):
+        return {**{path: var.get() for path, var in self.variables.items()},
+                **{path: control.get('1.0', 'end-1c') for path, control in self.texts.items()}}
+
     def changes(self):
-        changes = {path: var.get() for path, var in self.variables.items() if var.get() != self.initial[path]}
+        changes = {path: value for path, value in self.control_values().items() if value != self.initial[path]}
         if ('ui_language',) in changes:
             from ui_text import language_value
             changes[('ui_language',)] = language_value(changes[('ui_language',)])
@@ -259,7 +275,7 @@ class SettingsDialog:
             backup = self.document.save(changes)
             if backup:
                 saved.append(str(self.document.path))
-            self.initial = {path: var.get() for path, var in self.variables.items()}
+            self.initial = self.control_values()
             self.member_variables = [(sid, var, var.get()) for sid, var, _ in self.member_variables]
             from fixed_rom_catalog import SCAN_KEYS
             for draft, edits in plans:

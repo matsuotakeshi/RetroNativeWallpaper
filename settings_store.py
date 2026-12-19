@@ -38,6 +38,16 @@ class Field:
                 if type(value) is not bool:
                     raise ValueError()
                 return value
+            if self.kind == 'executables':
+                if isinstance(value, str):
+                    value = [line.strip() for line in value.splitlines() if line.strip()]
+                if not isinstance(value, (list, tuple)):
+                    raise ValueError()
+                if any(not isinstance(name, str) or not name.strip().casefold().endswith('.exe')
+                       or len(name.strip()) <= 4 or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+                       for name in value):
+                    raise ValueError()
+                return list({name.strip().casefold(): name.strip() for name in value}.values())
             if self.kind == 'color':
                 value = str(value).strip()
                 if not re.fullmatch(r'#[0-9a-fA-F]{6}', value):
@@ -58,6 +68,8 @@ class Field:
                 rule = _tr('#RRGGBB 形式（例: #909090）')
             elif self.kind == 'bool':
                 rule = _tr('オンまたはオフ')
+            elif self.kind == 'executables':
+                rule = _tr('パスを含まないEXEファイル名を1行に1つ')
             else:
                 rule = _tr('{v0:g}以上', v0=self.minimum) + (_tr('、{v0:g}以下', v0=self.maximum) if self.maximum is not None else '')
                 rule += _tr('の整数') if self.kind == 'int' else _tr('の数値')
@@ -103,7 +115,17 @@ GROUP = (
 )
 WALLPAPER_BRIGHTNESS = Field(('wallpaper_brightness',), '壁紙の輝度（%）', 100, 'int', 0, 100)
 WALLPAPER_PAUSE_COVERED = Field(('wallpaper_pause_when_covered',), '覆われたモニターの壁紙を一時停止する', True, 'bool')
-FIELDS = {field.path: field for field in (*GENERAL, *TITLE, *GROUP, WALLPAPER_BRIGHTNESS, WALLPAPER_PAUSE_COVERED)}
+WALLPAPER_DESKTOP_ONLY = Field(('wallpaper_desktop_only',), 'デスクトップ表示時のみ再生する', False, 'bool')
+WALLPAPER_PAUSE_APPS = Field(('wallpaper_pause_on_foreground_apps',), '指定アプリが前面にあるとき一時停止する', False, 'bool')
+WALLPAPER_PAUSE_BATTERY = Field(('wallpaper_pause_on_battery',), 'バッテリー駆動中は一時停止する', False, 'bool')
+WALLPAPER_PAUSE_REMOTE = Field(('wallpaper_pause_on_remote_desktop',), 'リモートデスクトップ接続中は一時停止する', False, 'bool')
+WALLPAPER_FOREGROUND_APPS = Field(('wallpaper_foreground_apps',), '停止対象のEXE名（1行に1つ）', (), 'executables')
+WALLPAPER_PLAYBACK = (
+    WALLPAPER_DESKTOP_ONLY, WALLPAPER_PAUSE_BATTERY, WALLPAPER_PAUSE_REMOTE,
+    WALLPAPER_PAUSE_APPS, WALLPAPER_FOREGROUND_APPS,
+)
+FIELDS = {field.path: field for field in (
+    *GENERAL, *TITLE, *GROUP, WALLPAPER_BRIGHTNESS, WALLPAPER_PAUSE_COVERED, *WALLPAPER_PLAYBACK)}
 WEIGHTS = (GROUP[1].path, GROUP[2].path)
 DISABLED = ('single_system_mode', 'disabled_systems')
 
