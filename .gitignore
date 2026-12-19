@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 *.spec
+!/RetroNativeWallpaper.spec
 *.log
 *.tmp
 *.json.lock

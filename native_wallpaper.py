@@ -83,6 +83,7 @@ SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
 LWA_ALPHA = 2
 STOP_DIALOG_TITLE = "RetroNativeWallpaper の停止確認"
+MB_ICONERROR = 0x0010
 MB_YESNO = 0x0004
 MB_ICONQUESTION = 0x0020
 MB_DEFBUTTON2 = 0x0100
@@ -351,7 +352,10 @@ def run_wallpaper(games, seconds, profile, config, scanned, log_path):
                         wallpaper_geometry=geometry.tag, title=rom.stem, log=log_path,
                         duration=0, gate=str(gate), hide_cursor=False, content_dir=str(workspace.path))
             spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
-            command = [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(spec_path)]
+            command = [sys.executable]
+            if not getattr(sys, "frozen", False):
+                command.extend(("-u", str(Path(__file__).resolve())))
+            command.extend(("--worker", str(spec_path)))
             pending_worker = subprocess.Popen(command, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
             if not saver._assign_worker_to_job(job, pending_worker):
                 raise RuntimeError(f"Could not assign wallpaper tile {index + 1} to its Job.")
@@ -482,4 +486,9 @@ if __name__ == "__main__":
             import traceback
             traceback.print_exc()
             saver.hard_exit_process(1)
+        if getattr(sys, "frozen", False) and len(sys.argv) == 1:
+            USER.MessageBoxW(
+                None, f"{exc}\n\n設定は RetroNativeWallpaperSettings.exe で確認できます。",
+                "RetroNativeWallpaper", MB_ICONERROR | MB_SETFOREGROUND,
+            )
         sys.exit(f"[wallpaper] {exc}")

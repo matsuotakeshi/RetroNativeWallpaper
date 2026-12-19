@@ -2,11 +2,19 @@
 
 Windowsがデスクトップの一部として認識しているモニターに、ゲームを無音で表示します。起動時に各モニターの位置と解像度を取得し、割り当てたゲームの縦横比に合わせ、モニターごとに最大4行の範囲で映像の端が切れにくい配置を選びます。映像は縦横比を保って各枠いっぱいに拡大し、はみ出した端を切り取ります。ソフトウェア描画のlibretroコアを使用します。
 
+## Windows版の使い方
+
+ZIPを展開し、2つのEXEと `_internal` を同じフォルダーに置いた状態で使います。PythonとRetroNativeSaverのインストールは不要です。
+
+1. `RetroNativeWallpaperSettings.exe` を開き、「機種別」で使用する機種を有効にします。libretroコアのDLLとROMフォルダーを設定して保存します。機種によってはBIOSも指定します。
+2. `RetroNativeWallpaper.exe` を起動します。コンソールを最小化しても壁紙は動き続けます。
+3. 停止するときは起動したコンソールで `Ctrl+C` を押し、**はい**を選びます。
+
+コアDLL・ROM・BIOSは手元のファイルを指定してください。RetroArchの実行ファイルも不要です。
+
 ## 壁紙専用の設定
 
-`configure_wallpaper.bat` で設定アプリを開きます。`build_wallpaper_settings.bat` でビルドした場合は `dist/RetroNativeWallpaperSettings/RetroNativeWallpaperSettings.exe` を直接起動できます。
-
-設定は `%LOCALAPPDATA%\RetroNativeWallpaper\config.json` と、その下の `systems\*.json` に保存します。JSON形式と項目名はRetroNativeSaverと共通です。元のセーバー設定を初期値としてコピーする場合は、壁紙用の設定を作る前に `configure_wallpaper.bat --import-saver "E:\Emulator\RetroNativeSaver\config.json"` を実行します。ROM・コア・BIOSの参照先は共有できます。壁紙のログを有効にすると、壁紙のフォルダー内の `logs` に保存します。
+設定は `%LOCALAPPDATA%\RetroNativeWallpaper\config.json` と、その下の `systems\*.json` に保存します。JSON形式と項目名はRetroNativeSaverと共通です。元のセーバー設定を初期値としてコピーする場合は、壁紙用の設定を作る前に `RetroNativeWallpaperSettings.exe --import-saver "E:\Emulator\RetroNativeSaver\config.json"` を実行します。ROM・コア・BIOSの参照先は共有できます。壁紙のログを有効にすると、壁紙のフォルダー内の `logs` に保存します。
 
 壁紙では、複数モニター、最大行数、画面ごとの枠数上限、FPS、タイトル表示、有効なソフトウェア描画機種、ROMフォルダー、コア設定を読み込みます。最大行数が0なら4行まで自動で選びます。セーバー専用の項目もJSON上で保持されます。変更は壁紙の次回起動から反映されます。
 
@@ -15,14 +23,14 @@ Windowsがデスクトップの一部として認識しているモニターに�
 設定済みの機種とROMフォルダーからゲームを選ぶ場合は、引数なしで起動します。
 
 ```powershell
-python .\native_wallpaper.py
+.\RetroNativeWallpaper.exe
 ```
 
 表示したいゲームを明示する場合は、従来どおり引数を指定できます。
 
 ```powershell
-python .\native_wallpaper.py `
-  --system-config 'E:\Emulator\RetroNativeSaver\systems\nes.json' `
+.\RetroNativeWallpaper.exe `
+  --system-config "$env:LOCALAPPDATA\RetroNativeWallpaper\systems\nes.json" `
   --rom 'C:\ROMs\nes\Super Mario Bros. (World).zip' `
   --rom 'C:\ROMs\nes\Super Mario Bros. 3 (Japan).zip' `
   --rom 'C:\ROMs\nes\Gradius (Japan).zip' `
@@ -34,3 +42,7 @@ python .\native_wallpaper.py `
 起動したコンソールで `Ctrl+C` を押すと停止確認が出ます。**はい**で全画面を停止し、**いいえ**で表示を続けます。秒数を指定して自動停止する場合は `--seconds 30` のように追加します。停止するとWindowsの壁紙が見える状態に戻ります。ゲームの作業ファイルとセーブ先は一時フォルダーに置き、停止時に破棄します。
 
 Windowsの通常デスクトップを表示できるセッションが必要です。実行中にExplorerの表示先やモニターの位置・解像度・接続構成が変わると停止します。同じコマンドで再起動すると、新しい構成を取得して配置します。
+
+## ソースからビルド
+
+配布ZIP内の `source.zip` には対応するソースとビルド手順が入っています。ビルドする環境で `python -m pip install -r requirements.txt` を実行し、`build_wallpaper.bat` を起動します。壁紙本体・設定アプリ・実行ライブラリが `dist\RetroNativeWallpaper` に生成されます。ソースを直接実行する場合は、それぞれ `python .\native_wallpaper.py` と `python .\wallpaper_settings.py` を使用できます。
