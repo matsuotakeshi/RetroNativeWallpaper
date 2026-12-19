@@ -93,7 +93,7 @@ class SettingsDialog:
             style.theme_use('vista')
         outer = ttk.Frame(root, padding=14)
         outer.pack(fill='both', expand=True)
-        ttk.Label(outer, text=_tr('保存した設定は次回起動、またはコンソールのCtrl+Dで反映されます。') if wallpaper
+        ttk.Label(outer, text=_tr('保存後は、通知領域の「設定を再読み込み」、コンソールのCtrl+D、または次回起動で反映されます。') if wallpaper
                   else _tr('設定は次回のスクリーンセーバー起動から反映されます。')).pack(anchor='w')
         ttk.Label(outer, text=str(document.path), wraplength=760, foreground='#555555').pack(anchor='w', pady=(3, 10))
         notebook = ttk.Notebook(outer)

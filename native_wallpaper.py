@@ -11,6 +11,7 @@ import math
 import msvcrt
 import os
 from pathlib import Path
+from queue import Empty, SimpleQueue
 import signal
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
 from wallpaper_lists import WallpaperListDialog, WallpaperLists
+from wallpaper_tray import NotificationIcon, TRAY_MESSAGE
 from wallpaper_visibility import DesktopVisibility
 from worker_workspace import WorkerWorkspace
 
@@ -74,6 +76,14 @@ SIGNATURES = {
     "SystemParametersInfoW": (wt.BOOL, wt.UINT, wt.UINT, ct.c_void_p, wt.UINT),
     "UnregisterClassW": (wt.BOOL, wt.LPCWSTR, wt.HINSTANCE),
     "RegisterWindowMessageW": (wt.UINT, wt.LPCWSTR),
+    "SetTimer": (ct.c_size_t, wt.HWND, ct.c_size_t, wt.UINT, ct.c_void_p),
+    "KillTimer": (wt.BOOL, wt.HWND, ct.c_size_t),
+    "EndMenu": (wt.BOOL,),
+    "GetMessageW": (ct.c_int, ct.POINTER(saver.MSG), wt.HWND, wt.UINT, wt.UINT),
+    "IsWindowVisible": (wt.BOOL, wt.HWND),
+    "IsIconic": (wt.BOOL, wt.HWND),
+    "ShowWindowAsync": (wt.BOOL, wt.HWND, ct.c_int),
+    "SetForegroundWindow": (wt.BOOL, wt.HWND),
 }
 for name, (result, *args) in SIGNATURES.items():
     function = getattr(USER, name)
@@ -99,6 +109,7 @@ MB_SETFOREGROUND = 0x00010000
 IDYES = 6
 SPI_GETSCREENSAVERRUNNING = 0x0072
 PBT_APMSUSPEND = 0x0004
+WM_TIMER = 0x0113
 WM_DPICHANGED = 0x02E0
 SYNCHRONIZE = 0x00100000
 WAIT_TIMEOUT = 258
@@ -179,6 +190,72 @@ class WallpaperPowerWindow(saver.GDIWindow):
         if USER.SystemParametersInfoW(SPI_GETSCREENSAVERRUNNING, 0, ct.byref(running), 0) and running.value:
             return "screen saver"
         return None
+
+
+class WallpaperTrayWindow(saver.GDIWindow):
+    """Own the popup on its own message loop while the wallpaper stays responsive."""
+
+    def __init__(self, commands):
+        super().__init__(preview_mode=True, hide_cursor=False)
+        self._class_name = f"RetroNativeWallpaperTray_{uuid.uuid4().hex}"
+        self.commands = commands
+        self.icon = None
+        self.closing = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.taskbar_created = USER.RegisterWindowMessageW("TaskbarCreated")
+
+    def _register_icon(self):
+        if self.icon.register():
+            USER.KillTimer(self.hwnd, 1)
+        else:
+            USER.SetTimer(self.hwnd, 1, 1000, None)
+
+    def _show_created_window(self):
+        self.icon = NotificationIcon(self.hwnd, USER, self.commands)
+        self._register_icon()
+
+    def _proc(self, hwnd, msg, wparam, lparam):
+        if msg == saver.WM_CLOSE:
+            self.closing.set()
+            USER.EndMenu()
+            saver.user32.PostQuitMessage(0)
+            return 0
+        if self.icon is not None:
+            if msg == TRAY_MESSAGE:
+                self.icon.on_message(wparam, lparam)
+                return 0
+            if (self.taskbar_created and msg == self.taskbar_created) or (msg == WM_TIMER and wparam == 1):
+                self._register_icon()
+                return 0
+        return super()._proc(hwnd, msg, wparam, lparam)
+
+    def run(self):
+        try:
+            self.create()
+            message = saver.MSG()
+            while not self.closing.is_set():
+                result = USER.GetMessageW(ct.byref(message), None, 0, 0)
+                if result == -1:
+                    raise ct.WinError(ct.get_last_error())
+                if not result:
+                    break
+                saver.user32.TranslateMessage(ct.byref(message))
+                saver.user32.DispatchMessageW(ct.byref(message))
+        except OSError as exc:
+            print(f"[wallpaper] notification area unavailable: {exc}", file=sys.stderr, flush=True)
+        finally:
+            if self.hwnd:
+                USER.KillTimer(self.hwnd, 1)
+            if self.icon is not None:
+                self.icon.close()
+            super().close()
+            USER.UnregisterClassW(self._class_name, KERNEL.GetModuleHandleW(None))
+
+    def stop(self):
+        self.closing.set()
+        if self.hwnd:
+            saver.user32.PostMessageW(self.hwnd, saver.WM_CLOSE, 0, 0)
+        self.thread.join(timeout=3)
 
 
 def console_shortcut():
@@ -445,8 +522,12 @@ def confirm_stop(approved):
               f"{ct.get_last_error()}); continuing", file=sys.stderr, flush=True)
 
 
-class StopConfirmation:
-    def __init__(self):
+class WallpaperControls:
+    def __init__(self, profile):
+        self.profile = profile
+        self.commands = SimpleQueue()
+        self.settings_process = None
+        self.reload_requested = False
         self.requested = False
         self.approved = threading.Event()
         self.dialog = None
@@ -457,13 +538,65 @@ class StopConfirmation:
     def dialog_open(self):
         return self.dialog is not None and self.dialog.is_alive()
 
+    def open_settings(self):
+        if self.settings_process is not None and self.settings_process.poll() is None:
+            pid = self.settings_process.pid
+
+            @WINDOW_ENUM
+            def activate(hwnd, _):
+                if window_pid(hwnd) != pid or not USER.IsWindowVisible(hwnd):
+                    return True
+                if USER.IsIconic(hwnd):
+                    USER.ShowWindowAsync(hwnd, 9)  # SW_RESTORE
+                USER.SetForegroundWindow(hwnd)
+                return False
+
+            USER.EnumWindows(activate, 0)
+            return
+        executable = Path(sys.executable)
+        if getattr(sys, "frozen", False):
+            command = [str(executable.with_name("RetroNativeWallpaperSettings.exe"))]
+        else:
+            command = [str(executable), str(Path(__file__).with_name("wallpaper_settings.py"))]
+        try:
+            self.settings_process = subprocess.Popen(
+                [*command, "--profile", str(self.profile)], cwd=self.profile,
+                env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},
+                creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError as exc:
+            from ui_text import tr
+            self.report_error(tr("設定画面を開けませんでした。"), exc)
+
+    @staticmethod
+    def report_error(message, exc):
+        threading.Thread(target=USER.MessageBoxW, args=(
+            None, f"{message}\n\n{exc}", "RetroNativeWallpaper", MB_ICONERROR | MB_SETFOREGROUND),
+            daemon=True).start()
+
     def poll(self):
-        if self.requested:
+        while not self.approved.is_set():
+            try:
+                command = self.commands.get_nowait()
+            except Empty:
+                break
+            if command == "stop":
+                self.requested = True
+            elif command == "reload":
+                self.reload_requested = True
+            elif command == "settings":
+                self.open_settings()
+        if self.requested and not self.approved.is_set():
             self.requested = False
             if not self.dialog_open():
                 self.dialog = threading.Thread(target=confirm_stop, args=(self.approved,), daemon=True)
                 self.dialog.start()
         return self.approved.is_set()
+
+    def take_reload(self):
+        if self.dialog_open():
+            return False
+        requested, self.reload_requested = self.reload_requested, False
+        return requested
 
 
 def wallpaper_title_key(system, rom):
@@ -660,14 +793,12 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     launch_deadlines[:] = [deadline + delay for deadline in launch_deadlines]
                     paused_at = None
                 pause_reason = reason
-            if pause_reason:
-                time.sleep(0.1)
-                continue
             if list_dialog is not None:
                 list_dialog.pump()
                 if list_dialog.closed:
                     list_dialog = None
-            shortcut = console_shortcut() if not stop.dialog_open() else None
+            tray_reload = stop.take_reload()
+            shortcut = console_shortcut() if not (pause_reason or stop.dialog_open() or tray_reload) else None
             if shortcut == "lists":
                 if list_dialog is None:
                     visible = [game_by_tile[index] for index, proc in enumerate(workers)
@@ -678,14 +809,20 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                         print(f"[wallpaper] could not open ROM lists: {exc}", flush=True)
                 else:
                     list_dialog.root.lift()
-            if shortcut == "reload":
+            if tray_reload or shortcut == "reload":
                 try:
                     updated = reload_settings()
                 except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
                     print(f"[wallpaper] reload failed; continuing: {exc}", flush=True)
+                    if tray_reload:
+                        from ui_text import tr
+                        stop.report_error(tr("設定を読み込めません"), exc)
                 else:
                     print("[wallpaper] reloading settings and system selection", flush=True)
                     return updated
+            if pause_reason:
+                time.sleep(0.1)
+                continue
             now = time.monotonic()
             for index, proc in enumerate(workers):
                 status = proc.poll()
@@ -816,11 +953,14 @@ def main():
     deadline = time.monotonic() + args.seconds if args.seconds is not None else math.inf
     USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
     power = WallpaperPowerWindow()
-    stop = StopConfirmation()
+    stop = WallpaperControls(profile)
+    configure(settings[0])
+    tray = WallpaperTrayWindow(stop.commands)
     previous_handler = signal.signal(signal.SIGINT, stop.request)
     first_layout = True
     try:
         power.create()
+        tray.thread.start()
         while settings is not None and time.monotonic() < deadline and not stop.poll():
             config, games, scanned = settings
             configure(config)
@@ -843,9 +983,13 @@ def main():
                     print("[wallpaper] stopped", flush=True)
     finally:
         try:
-            power.close()
+            if tray.thread.ident is not None:
+                tray.stop()
         finally:
-            signal.signal(signal.SIGINT, previous_handler)
+            try:
+                power.close()
+            finally:
+                signal.signal(signal.SIGINT, previous_handler)
 
 
 if __name__ == "__main__":

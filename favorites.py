@@ -272,7 +272,7 @@ def show_favorites_editor(app_dir, systems_dir, favorites_path, *, parent=None, 
         dirty = False
         data['enabled'] = enabled.get()
         messagebox.showinfo(_tr('保存しました'),
-                            _tr('保存した設定は次回起動、またはコンソールのCtrl+Dで反映されます。') if wallpaper
+                            _tr('保存後は、通知領域の「設定を再読み込み」、コンソールのCtrl+D、または次回起動で反映されます。') if wallpaper
                             else _tr('次の表示サイクルから反映されます。'), parent=root)
         return True
 
