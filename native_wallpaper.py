@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import ctypes as ct
 from ctypes import wintypes as wt
+from dataclasses import dataclass
 from itertools import zip_longest
 import json
 import math
@@ -71,6 +72,7 @@ SIGNATURES = {
     "MessageBoxW": (ct.c_int, wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT),
     "SystemParametersInfoW": (wt.BOOL, wt.UINT, wt.UINT, ct.c_void_p, wt.UINT),
     "UnregisterClassW": (wt.BOOL, wt.LPCWSTR, wt.HINSTANCE),
+    "RegisterWindowMessageW": (wt.UINT, wt.LPCWSTR),
 }
 for name, (result, *args) in SIGNATURES.items():
     function = getattr(USER, name)
@@ -96,8 +98,12 @@ MB_SETFOREGROUND = 0x00010000
 IDYES = 6
 SPI_GETSCREENSAVERRUNNING = 0x0072
 PBT_APMSUSPEND = 0x0004
+WM_DPICHANGED = 0x02E0
 SYNCHRONIZE = 0x00100000
 WAIT_TIMEOUT = 258
+DESKTOP_POLL_SECONDS = 0.25
+DESKTOP_SETTLE_SECONDS = 0.5
+REBUILD_DESKTOP = object()
 
 for name, result, args in (
     ("CreateEventW", wt.HANDLE, [ct.c_void_p, wt.BOOL, wt.BOOL, wt.LPCWSTR]),
@@ -120,20 +126,16 @@ def input_desktop_name():
         USER.CloseDesktop(desktop)
 
 
-def require_default_input_desktop():
-    name = input_desktop_name()
-    if not name or name.casefold() != "default":
-        raise RuntimeError(f"The input desktop is {name}. An unlocked desktop is required.")
-
-
 class WallpaperPowerWindow(saver.GDIWindow):
-    """A hidden top-level window receives interactive-session power broadcasts."""
+    """Receive power and layout broadcasts for the lifetime of the supervisor."""
 
     def __init__(self):
         super().__init__(preview_mode=True, hide_cursor=False)
         self._class_name = f"RetroNativeWallpaperPower_{uuid.uuid4().hex}"
         self.display_inactive = False
         self.suspended = False
+        self.layout_revision = 0
+        self.taskbar_created = USER.RegisterWindowMessageW("TaskbarCreated")
 
     def _show_created_window(self):
         guid = (ct.c_ubyte * 16).from_buffer_copy(saver.SESSION_DISPLAY_GUID)
@@ -144,6 +146,10 @@ class WallpaperPowerWindow(saver.GDIWindow):
     def _proc(self, hwnd, msg, wparam, lparam):
         if msg == saver.WM_DESTROY:
             self._unregister_power_notification()
+            return 0
+        if msg in (saver.WM_DISPLAYCHANGE, WM_DPICHANGED) or (
+                self.taskbar_created and msg == self.taskbar_created):
+            self.layout_revision += 1
             return 0
         if msg == saver.WM_POWERBROADCAST:
             if wparam == saver.PBT_POWERSETTINGCHANGE and lparam:
@@ -198,19 +204,23 @@ def window_pid(hwnd):
     return pid.value
 
 
-def desktop_layer():
-    shell = USER.GetShellWindow()
+class DesktopUnavailable(RuntimeError):
+    pass
+
+
+def desktop_layer(shell, *, request):
     name = ct.create_unicode_buffer(64)
     if not shell or not USER.GetClassNameW(shell, name, len(name)) or name.value != "Progman":
-        raise RuntimeError("Explorer's Progman desktop was not found.")
-    result = ct.c_size_t()
-    # Explorer's private desktop-layer request. Never send it to an arbitrary window.
-    if not USER.SendMessageTimeoutW(shell, 0x052C, 0xD, 1, 0x0002, 1000, ct.byref(result)):
-        raise ct.WinError(ct.get_last_error())
+        raise DesktopUnavailable("Explorer's Progman desktop was not found.")
+    if request:
+        result = ct.c_size_t()
+        # Only request layers while attaching, never while polling a running layout.
+        if not USER.SendMessageTimeoutW(shell, 0x052C, 0xD, 1, 0x0002, 1000, ct.byref(result)):
+            raise ct.WinError(ct.get_last_error())
     if USER.GetWindowLongW(shell, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP:
         icons = USER.FindWindowExW(shell, None, "SHELLDLL_DefView", None)
         if not icons or not USER.FindWindowExW(shell, icons, "WorkerW", None):
-            raise RuntimeError("Explorer's layered icon and wallpaper windows were not found.")
+            raise DesktopUnavailable("Explorer's layered icon and wallpaper windows were not found.")
         return shell, icons
 
     workers = []
@@ -224,7 +234,7 @@ def desktop_layer():
         return True
 
     if not USER.EnumWindows(inspect, 0) or len(workers) != 1:
-        raise RuntimeError("Explorer's separate WorkerW wallpaper window was not identified.")
+        raise DesktopUnavailable("Explorer's separate WorkerW wallpaper window was not identified.")
     return workers[0], None
 
 
@@ -237,8 +247,70 @@ def monitor_child_rect(parent, monitor):
         raise ct.WinError(ct.get_last_error())
     if (width < 1 or height < 1 or origin.x < bounds.left or origin.y < bounds.top
             or origin.x + width > bounds.right or origin.y + height > bounds.bottom):
-        raise RuntimeError(f"Explorer's wallpaper window does not cover monitor {monitor}.")
+        raise DesktopUnavailable(f"Explorer's wallpaper window does not cover monitor {monitor}.")
     return origin.x, origin.y, width, height
+
+
+@dataclass(frozen=True)
+class DesktopLayout:
+    shell: int
+    shell_pid: int
+    parent: int
+    icons: int | None
+    monitors: tuple
+    child_rects: tuple
+
+
+def read_desktop_layout(multi_monitor, *, request=False):
+    shell = USER.GetShellWindow()
+    try:
+        parent, icons = desktop_layer(shell, request=False)
+    except DesktopUnavailable:
+        if not request:
+            raise
+        parent, icons = desktop_layer(shell, request=True)
+    monitors = tuple(desktop_monitors(multi_monitor))
+    if not 1 <= len(monitors) <= MAX_TILES:
+        raise DesktopUnavailable(f"The wallpaper requires between 1 and {MAX_TILES} active monitors.")
+    return DesktopLayout(shell, window_pid(shell), parent, icons, monitors,
+                         tuple(monitor_child_rect(parent, monitor) for monitor in monitors))
+
+
+def layout_changed(layout, revision, power, multi_monitor):
+    if power.layout_revision != revision:
+        return True
+    try:
+        return read_desktop_layout(multi_monitor) != layout
+    except (DesktopUnavailable, OSError):
+        return True
+
+
+def wait_for_desktop(power, stop, multi_monitor, deadline):
+    previous = None
+    waiting_for = None
+    while time.monotonic() < deadline and not stop.poll():
+        reason = power.pause_reason()
+        if not reason:
+            try:
+                layout = read_desktop_layout(multi_monitor, request=True)
+            except (DesktopUnavailable, OSError) as exc:
+                reason = str(exc)
+            else:
+                current = (layout, power.layout_revision)
+                now = time.monotonic()
+                if current != previous:
+                    previous, stable_since = current, now
+                elif now - stable_since >= DESKTOP_SETTLE_SECONDS:
+                    if now < deadline and not stop.poll():
+                        return current
+                    return None
+        if reason:
+            previous = None
+            if reason != waiting_for:
+                print(f"[wallpaper] waiting for desktop: {reason}", flush=True)
+            waiting_for = reason
+        time.sleep(min(DESKTOP_POLL_SECONDS, max(0, deadline - time.monotonic())))
+    return None
 
 
 class WallpaperWindow(saver.GDIWindow):
@@ -356,6 +428,27 @@ def confirm_stop(approved):
               f"{ct.get_last_error()}); continuing", file=sys.stderr, flush=True)
 
 
+class StopConfirmation:
+    def __init__(self):
+        self.requested = False
+        self.approved = threading.Event()
+        self.dialog = None
+
+    def request(self, _signum, _frame):
+        self.requested = True
+
+    def dialog_open(self):
+        return self.dialog is not None and self.dialog.is_alive()
+
+    def poll(self):
+        if self.requested:
+            self.requested = False
+            if not self.dialog_open():
+                self.dialog = threading.Thread(target=confirm_stop, args=(self.approved,), daemon=True)
+                self.dialog.start()
+        return self.approved.is_set()
+
+
 def wallpaper_title_key(system, rom):
     # Ignore common filename metadata, such as region and revision tags.
     title = rom.stem.split(" (", 1)[0].split(" [", 1)[0]
@@ -410,51 +503,33 @@ def display_settings(config):
     return [FIELDS[(key,)].parse(config.get(key, default)) for key, default in values]
 
 
-def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_settings):
-    if (input_desktop_name() or "").casefold() != "default":
-        print("[wallpaper] waiting for the normal desktop before starting", flush=True)
-        while (input_desktop_name() or "").casefold() != "default":
-            if time.monotonic() >= deadline:
-                return
-            time.sleep(0.2)
-    USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
-    parent, icons = desktop_layer()
+def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_settings,
+                  power, stop, layout, revision, *, first_layout):
+    parent, icons = layout.parent, layout.icons
     multi_monitor = bool(config.get("multi_monitor", True))
-    monitors = desktop_monitors(multi_monitor)
-    if not 1 <= len(monitors) <= MAX_TILES:
-        raise RuntimeError(f"The wallpaper requires between 1 and {MAX_TILES} active monitors.")
-    child_rects = [monitor_child_rect(parent, monitor) for monitor in monitors]
+    monitors, child_rects = layout.monitors, layout.child_rects
     sizes = [(width, height) for _, _, width, height in child_rects]
     fps, rows, cap, brightness = display_settings(config)
     grid_settings = {"max_rows": min(rows or 4, 4), "per_monitor": cap}
-    if scanned:
-        games = games[:cap * len(monitors)]
-    elif len(games) > cap * len(monitors):
-        raise ValueError("The requested ROM count exceeds max_slots_per_monitor across these displays.")
+    capacity = cap * len(monitors)
+    if len(games) > capacity:
+        if not scanned:
+            if first_layout:
+                raise ValueError("The requested ROM count exceeds max_slots_per_monitor across these displays.")
+            print(f"[wallpaper] showing {capacity} of {len(games)} requested ROMs on the current displays", flush=True)
+        games = games[:capacity]
     job = saver._create_worker_job_object()
     if not job:
         raise RuntimeError("Could not create the wallpaper worker Job.")
     workspace = None
     workers = []
     pending_worker = None
-    stop_requested = False
-    approved = threading.Event()
-    dialog = None
     list_dialog = None
     geometry = None
     active = None
-    power = None
-
-    def request_stop(_signum, _frame):
-        nonlocal stop_requested
-        stop_requested = True
-
-    previous_handler = signal.signal(signal.SIGINT, request_stop)
     try:
         workspace = WorkerWorkspace()
         geometry = Geometry()
-        power = WallpaperPowerWindow()
-        power.create()
         playback_event = f"Local\\RNSWallpaperPlayback_{uuid.uuid4().hex}"
         active = KERNEL.CreateEventW(None, True, False, playback_event)
         if not active:
@@ -509,14 +584,21 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
             for system, rom in games[start:end]:
                 launch(system, rom, monitor_index)
             start = end
-        print(f"[wallpaper] monitors={monitors} parent={parent} icon_layer={icons}; "
+        print(f"[wallpaper] monitors={list(monitors)} shell_pid={layout.shell_pid} parent={parent} icon_layer={icons}; "
               f"brightness={brightness}%; Ctrl+C confirms stop; Ctrl+D reloads settings and systems; "
               "Ctrl+L opens ROM lists", flush=True)
-        next_monitor_check = time.monotonic() + 0.5
+        next_monitor_check = time.monotonic() + DESKTOP_POLL_SECONDS
         layout_published = False
         grids = None
-        while time.monotonic() < deadline and not approved.is_set():
+        while time.monotonic() < deadline and not stop.poll():
             reason = power.pause_reason()
+            now = time.monotonic()
+            if (power.layout_revision != revision or now >= next_monitor_check
+                    or not USER.IsWindow(parent)):
+                if layout_changed(layout, revision, power, multi_monitor):
+                    print("[wallpaper] desktop layout changed; rebuilding wallpaper", flush=True)
+                    return REBUILD_DESKTOP
+                next_monitor_check = now + DESKTOP_POLL_SECONDS
             if reason != pause_reason:
                 update = KERNEL.ResetEvent if reason else KERNEL.SetEvent
                 if not update(active):
@@ -529,14 +611,6 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     launch_deadlines[:] = [deadline + delay for deadline in launch_deadlines]
                     paused_at = None
                 pause_reason = reason
-            if stop_requested:
-                stop_requested = False
-                if dialog is None or not dialog.is_alive():
-                    dialog = threading.Thread(target=confirm_stop, args=(approved,), daemon=True)
-                    dialog.start()
-            if not USER.IsWindow(parent) or (icons and not USER.IsWindow(icons)):
-                print("[wallpaper] Explorer desktop changed; stopping", flush=True)
-                break
             if pause_reason:
                 time.sleep(0.1)
                 continue
@@ -544,7 +618,7 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                 list_dialog.pump()
                 if list_dialog.closed:
                     list_dialog = None
-            shortcut = console_shortcut() if dialog is None or not dialog.is_alive() else None
+            shortcut = console_shortcut() if not stop.dialog_open() else None
             if shortcut == "lists":
                 if list_dialog is None:
                     visible = [game_by_tile[index] for index, proc in enumerate(workers)
@@ -564,11 +638,6 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     print("[wallpaper] reloading settings and system selection", flush=True)
                     return updated
             now = time.monotonic()
-            if now >= next_monitor_check:
-                if desktop_monitors(multi_monitor) != monitors:
-                    print("[wallpaper] monitor configuration changed; stopping", flush=True)
-                    break
-                next_monitor_check = now + 0.5
             for index, proc in enumerate(workers):
                 status = proc.poll()
                 if (status is None and not layout_published and now >= launch_deadlines[index]
@@ -577,6 +646,10 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     proc.wait(timeout=5)
                     status = "first-frame timeout"
                 if status is not None and index not in failed:
+                    power.pump()
+                    if layout_changed(layout, revision, power, multi_monitor):
+                        print("[wallpaper] desktop layout changed; rebuilding wallpaper", flush=True)
+                        return REBUILD_DESKTOP
                     if not scanned:
                         raise RuntimeError(f"Wallpaper tile {index + 1} exited (code {status}).")
                     failed.add(index)
@@ -651,16 +724,12 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
             try:
                 close_job(KERNEL, job)
             finally:
-                signal.signal(signal.SIGINT, previous_handler)
                 if geometry is not None:
                     geometry.close()
                 if active:
                     KERNEL.CloseHandle(active)
-                if power is not None:
-                    power.close()
                 if list_dialog is not None:
                     list_dialog.close()
-    print("[wallpaper] stopped", flush=True)
 
 
 def main():
@@ -692,16 +761,38 @@ def main():
 
     settings = reload_settings()
     deadline = time.monotonic() + args.seconds if args.seconds is not None else math.inf
-    while settings is not None and time.monotonic() < deadline:
-        config, games, scanned = settings
-        configure(config)
-        log_path = None
-        if config.get("log_output_enabled") is True:
-            logs = profile_path(profile, "logs")
-            logs.mkdir(exist_ok=True)
-            log_path = str(logs / f"wallpaper-{os.getpid()}-{time.time_ns()}.log")
-        with wallpaper_logging(log_path):
-            settings = run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_settings)
+    USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
+    power = WallpaperPowerWindow()
+    stop = StopConfirmation()
+    previous_handler = signal.signal(signal.SIGINT, stop.request)
+    first_layout = True
+    try:
+        power.create()
+        while settings is not None and time.monotonic() < deadline and not stop.poll():
+            config, games, scanned = settings
+            configure(config)
+            log_path = None
+            if config.get("log_output_enabled") is True:
+                logs = profile_path(profile, "logs")
+                logs.mkdir(exist_ok=True)
+                log_path = str(logs / f"wallpaper-{os.getpid()}-{time.time_ns()}.log")
+            with wallpaper_logging(log_path):
+                attachment = wait_for_desktop(power, stop, bool(config.get("multi_monitor", True)), deadline)
+                if attachment is None:
+                    print("[wallpaper] stopped", flush=True)
+                    break
+                outcome = run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_settings,
+                                        power, stop, *attachment, first_layout=first_layout)
+                first_layout = False
+                if outcome is not REBUILD_DESKTOP:
+                    settings = outcome
+                if outcome is None:
+                    print("[wallpaper] stopped", flush=True)
+    finally:
+        try:
+            power.close()
+        finally:
+            signal.signal(signal.SIGINT, previous_handler)
 
 
 if __name__ == "__main__":
