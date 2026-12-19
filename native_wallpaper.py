@@ -1,4 +1,4 @@
-"""Run silent libretro games behind the primary desktop's icons."""
+"""Run silent libretro games behind the icons on connected desktop monitors."""
 
 import argparse
 import ctypes as ct
@@ -8,7 +8,6 @@ import json
 import math
 from pathlib import Path
 import signal
-from statistics import median
 import subprocess
 import sys
 import threading
@@ -18,7 +17,7 @@ from desktop_launch import _object_name
 from independent_slots import run_slot
 from process_cleanup import close_job
 from rom_catalog import scan_roms
-from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grid
+from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grids
 from system_config import read_system_config
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from worker_workspace import WorkerWorkspace
@@ -58,7 +57,6 @@ SIGNATURES = {
     "CloseDesktop": (wt.BOOL, wt.HANDLE),
     "GetUserObjectInformationW": (wt.BOOL, wt.HANDLE, ct.c_int, ct.c_void_p,
                                   wt.DWORD, ct.POINTER(wt.DWORD)),
-    "GetSystemMetrics": (ct.c_int, ct.c_int),
     "MessageBoxW": (ct.c_int, wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT),
 }
 for name, (result, *args) in SIGNATURES.items():
@@ -96,9 +94,11 @@ def require_default_input_desktop():
         USER.CloseDesktop(desktop)
 
 
-def primary_rect():
-    # The primary monitor begins at (0, 0) in virtual screen coordinates.
-    return USER.GetSystemMetrics(0), USER.GetSystemMetrics(1)
+def desktop_monitors():
+    # The primary monitor contains the virtual desktop origin; other monitors
+    # can start at negative coordinates. Keep that monitor first for ROM order.
+    return sorted(set(saver.get_monitor_rects()),
+                  key=lambda r: (not (r[0] <= 0 < r[2] and r[1] <= 0 < r[3]), r))
 
 
 def window_pid(hwnd):
@@ -137,14 +137,16 @@ def desktop_layer():
     return workers[0], None
 
 
-def primary_child_rect(parent, width, height):
-    origin = wt.POINT(0, 0)
+def monitor_child_rect(parent, monitor):
+    left, top, right, bottom = monitor
+    origin = wt.POINT(left, top)
+    width, height = right - left, bottom - top
     bounds = wt.RECT()
     if not USER.ScreenToClient(parent, ct.byref(origin)) or not USER.GetClientRect(parent, ct.byref(bounds)):
         raise ct.WinError(ct.get_last_error())
     if (width < 1 or height < 1 or origin.x < bounds.left or origin.y < bounds.top
             or origin.x + width > bounds.right or origin.y + height > bounds.bottom):
-        raise RuntimeError("Explorer's wallpaper window does not cover the primary monitor.")
+        raise RuntimeError(f"Explorer's wallpaper window does not cover monitor {monitor}.")
     return origin.x, origin.y, width, height
 
 
@@ -271,8 +273,11 @@ def run_wallpaper(games, seconds):
     require_default_input_desktop()
     USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
     parent, icons = desktop_layer()
-    dimensions = primary_rect()
-    origin_x, origin_y, width, height = primary_child_rect(parent, *dimensions)
+    monitors = desktop_monitors()
+    if not 1 <= len(monitors) <= MAX_TILES:
+        raise RuntimeError(f"The wallpaper requires between 1 and {MAX_TILES} active monitors.")
+    child_rects = [monitor_child_rect(parent, monitor) for monitor in monitors]
+    sizes = [(width, height) for _, _, width, height in child_rects]
     job = saver._create_worker_job_object()
     if not job:
         raise RuntimeError("Could not create the wallpaper worker Job.")
@@ -295,14 +300,16 @@ def run_wallpaper(games, seconds):
         cfg = {"cycle_enabled": False, "fade_enabled": False,
                "overlay": {"enabled": False}, "independent_max_fps": 30}
         aspect_paths = []
+        tile_indices = [[] for _ in monitors]
 
-        def launch(system, rom):
+        def launch(system, rom, monitor_index):
             nonlocal pending_worker
             index = len(workers)
             spec_path = workspace.path / f"tile-{index + 1}.json"
             gate = spec_path.with_suffix(".start")
+            x, y, _, _ = child_rects[monitor_index]
             spec = dict(system=system, rom=str(rom), index=index, cfg=cfg, parent=parent,
-                        insert_after=icons, rect=(origin_x, origin_y, 1, 1),
+                        insert_after=icons, rect=(x, y, 1, 1),
                         wallpaper_geometry=geometry.tag,
                         duration=0, gate=str(gate), hide_cursor=False, content_dir=str(workspace.path))
             spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
@@ -314,14 +321,21 @@ def run_wallpaper(games, seconds):
             pending_worker = None
             aspect_paths.append(spec_path.with_suffix(".aspect"))
             gate.touch()  # The core starts only after its worker belongs to the Job.
+            tile_indices[monitor_index].append(index)
 
-        for system, rom in games:
-            launch(system, rom)
-        print(f"[wallpaper] primary={dimensions} parent={parent} icon_layer={icons}; "
+        seeds_per_monitor, extra_seeds = divmod(len(games), len(monitors))
+        start = 0
+        for monitor_index in range(len(monitors)):
+            end = start + seeds_per_monitor + (monitor_index < extra_seeds)
+            for system, rom in games[start:end]:
+                launch(system, rom, monitor_index)
+            start = end
+        print(f"[wallpaper] monitors={monitors} parent={parent} icon_layer={icons}; "
               "Ctrl+C opens the stop confirmation", flush=True)
         deadline = time.monotonic() + seconds if seconds is not None else math.inf
+        next_monitor_check = time.monotonic() + 0.5
         layout_published = False
-        rows = None
+        grids = None
         while time.monotonic() < deadline and not approved.is_set():
             if stop_requested:
                 stop_requested = False
@@ -331,32 +345,52 @@ def run_wallpaper(games, seconds):
             if not USER.IsWindow(parent) or (icons and not USER.IsWindow(icons)):
                 print("[wallpaper] Explorer desktop changed; stopping", flush=True)
                 break
-            if primary_rect() != dimensions:
-                print("[wallpaper] primary display changed; stopping", flush=True)
-                break
+            now = time.monotonic()
+            if now >= next_monitor_check:
+                if desktop_monitors() != monitors:
+                    print("[wallpaper] monitor configuration changed; stopping", flush=True)
+                    break
+                next_monitor_check = now + 0.5
             for index, proc in enumerate(workers, 1):
                 status = proc.poll()
                 if status is not None:
                     raise RuntimeError(f"Wallpaper tile {index} exited (code {status}).")
             if not layout_published and all(path.is_file() for path in aspect_paths):
                 aspects = [float(path.read_text(encoding="ascii")) for path in aspect_paths]
-                if rows is None:
-                    aspect = median(aspects)
-                    columns, rows = wallpaper_grid(width, height, aspect, len(games), MAX_TILES)
-                    wanted = columns * rows
+                if grids is None:
+                    seed_aspects = [[aspects[index] for index in indices] for indices in tile_indices]
+                    grids = wallpaper_grids(sizes, seed_aspects, MAX_TILES)
+                    wanted = sum(columns * rows for columns, rows in grids)
                     if wanted > len(games):
                         extras = wallpaper_fill_candidates(games, wanted - len(games))
-                        columns, rows = wallpaper_grid(width, height, aspect, len(games), len(games) + len(extras))
-                        for system, rom in extras[:columns * rows - len(games)]:
-                            launch(system, rom)
+                        available = len(games) + len(extras)
+                        if available < len(monitors):
+                            # With fewer titles than displays, reuse titles only
+                            # for the otherwise empty monitors.
+                            extras.extend([games[0]] * (len(monitors) - available))
+                            available = len(monitors)
+                        if available < wanted:
+                            grids = wallpaper_grids(sizes, seed_aspects, available)
+                        candidates = iter(extras)
+                        for monitor_index, (columns, rows) in enumerate(grids):
+                            missing = columns * rows - len(tile_indices[monitor_index])
+                            for _ in range(missing):
+                                system, rom = next(candidates)
+                                launch(system, rom, monitor_index)
                     if len(workers) > len(aspects):
                         continue  # Wait for the extra games before sizing the cells.
-                rects = build_wallpaper_slots(width, height, aspects, rows=rows)
-                geometry.publish([(origin_x + x, origin_y + y, w, h) for x, y, w, h in rects])
-                row_sizes = [sum(rect[1] == y for rect in rects) for y in sorted({r[1] for r in rects})]
-                print(f"[wallpaper] rows={row_sizes} workers={','.join(str(p.pid) for p in workers)} "
-                      f"aspects={[round(a, 3) for a in aspects]} "
-                      f"rects={rects}", flush=True)
+                rects = [None] * len(workers)
+                for monitor_index, (columns, rows) in enumerate(grids):
+                    x, y, width, height = child_rects[monitor_index]
+                    indices = tile_indices[monitor_index]
+                    monitor_aspects = [aspects[index] for index in indices]
+                    for index, (left, top, w, h) in zip(indices, build_wallpaper_slots(
+                            width, height, monitor_aspects, rows=rows), strict=True):
+                        rects[index] = (x + left, y + top, w, h)
+                    print(f"[wallpaper] monitor={monitor_index + 1} size={width}x{height} "
+                          f"grid={columns}x{rows} tiles={[index + 1 for index in indices]} "
+                          f"aspects={[round(a, 3) for a in monitor_aspects]}", flush=True)
+                geometry.publish(rects)
                 layout_published = True
             time.sleep(0.1)
     finally:

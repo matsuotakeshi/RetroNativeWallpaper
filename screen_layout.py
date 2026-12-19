@@ -4,6 +4,8 @@ Thresholds, cap reduction order, integer rounding and the single-window special
 case intentionally match the existing saver layout.
 """
 
+from statistics import median
+
 
 def _cell_rect(x0, y0, x1, y1, gap_pixels):
     return (
@@ -88,18 +90,39 @@ def build_windowed_slots(width: int, height: int, count: int, gap_pixels=0):
     return rects
 
 
-def wallpaper_grid(width, height, aspect, minimum, maximum):
-    """Prefer a complete grid that needs the least edge cropping."""
-    choices = []
+def _wallpaper_grid_options(width, height, aspect, minimum, maximum):
+    choices = {}
     for rows in range(1, min(4, height, maximum) + 1):
         for columns in range((minimum + rows - 1) // rows, min(width, maximum // rows) + 1):
+            count = columns * rows
             cell_aspect = width * rows / (height * columns)
             visible = min(aspect / cell_aspect, cell_aspect / aspect)
-            choices.append((-round(visible, 12), columns * rows, columns, rows))
-    if not choices:
-        raise ValueError("The monitor cannot fit the requested wallpaper grid.")
-    _, _, columns, rows = min(choices)
-    return columns, rows
+            candidate = (round((1 - visible) * 10**12), (columns, rows))
+            if count not in choices or candidate < choices[count]:
+                choices[count] = candidate
+    return choices
+
+
+def wallpaper_grids(sizes, aspect_groups, maximum):
+    """Minimize cropping across display grids within one shared tile budget."""
+    typical = median(aspect for group in aspect_groups for aspect in group)
+    best_by_total = {0: (0, ())}
+    for (width, height), group in zip(sizes, aspect_groups, strict=True):
+        options = _wallpaper_grid_options(width, height, median(group) if group else typical,
+                                          max(1, len(group)), maximum)
+        next_by_total = {}
+        for count, (loss, grids) in best_by_total.items():
+            for extra, (extra_loss, grid) in options.items():
+                total = count + extra
+                if total <= maximum:
+                    candidate = (loss + extra_loss, grids + (grid,))
+                    if total not in next_by_total or candidate < next_by_total[total]:
+                        next_by_total[total] = candidate
+        best_by_total = next_by_total
+    if not best_by_total:
+        raise ValueError("The detected monitors cannot fit the requested wallpaper grids.")
+    best_count = min(best_by_total, key=lambda count: (best_by_total[count][0], count))
+    return best_by_total[best_count][1]
 
 
 def build_wallpaper_slots(width, height, aspects, rows=None):
