@@ -9,6 +9,7 @@ WALLPAPER_SYSTEM_FIELDS = {
     'extensions', 'content_extensions', 'recursive', 'archive_mode', 'validate_archive_contents',
     'exclude_name_contains', 'disk_boot_mode', 'startup_start_twice', 'mame_machine', 'mame_bios_dir',
     'provide_log_interface', 'provide_perf_interface',
+    'cycle_seconds', 'independent_jitter_seconds',
 }
 
 def browse_path(parent, variable, kind, app_dir):
@@ -110,7 +111,7 @@ class SystemSettingsEditor:
         }
         if self.wallpaper:
             notes['基本'] = _tr('壁紙は一時セーブ領域を使います。機種IDは維持されます。')
-            notes['表示・負荷'] = _tr('壁紙の配置と上限FPSは「全般」の設定を使います。')
+            notes['表示・負荷'] = _tr('機種別の表示時間とランダム幅は「全般」より優先されます。配置と上限FPSは「全般」の設定を使います。')
             notes['ROM・起動'] = _tr('壁紙の次回起動時にROMフォルダーを読み込みます。')
         rows = {}
         for section, page in self.pages.items():

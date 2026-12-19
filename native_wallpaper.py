@@ -12,6 +12,7 @@ import msvcrt
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
+import random
 import signal
 import subprocess
 import sys
@@ -21,7 +22,7 @@ import uuid
 
 from desktop_launch import _object_name
 from diagnostic_io import _DiagnosticStream
-from independent_slots import run_slot
+from independent_slots import duration_seconds, run_slot
 from launch_options import load_config
 from process_cleanup import close_job
 from rom_catalog import scan_roms
@@ -610,6 +611,14 @@ def wallpaper_title_key(system, rom):
     return system["id"], title.casefold()
 
 
+def wallpaper_rotation_pick(catalog, playing, failed_roms):
+    used = {rom for _, rom in playing} | failed_roms
+    titles = {wallpaper_title_key(system, rom) for system, rom in playing}
+    candidates = [(system, rom) for system, rom in catalog
+                  if rom not in used and wallpaper_title_key(system, rom) not in titles]
+    return random.choice(candidates) if candidates else None
+
+
 def wallpaper_fill_candidates(games, limit, scanned, lists):
     systems = {system["_config_path"]: system for system, _ in games if system.get("rom_dir")}
     seen = {wallpaper_title_key(system, rom) for system, rom in games}
@@ -659,6 +668,17 @@ def display_settings(config):
     return [FIELDS[(key,)].parse(config.get(key, default)) for key, default in values]
 
 
+def wallpaper_cycle_settings(config):
+    from settings_store import FIELDS, get_value
+    enabled = FIELDS[("cycle_enabled",)].parse(config.get("cycle_enabled", False))
+    values = {"cycle_enabled": enabled}
+    if enabled:
+        for name in ("cycle_seconds", "independent_jitter_seconds"):
+            field = FIELDS[(name,)]
+            values[name] = field.parse(get_value(config, field))
+    return values
+
+
 def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_settings,
                   power, stop, layout, revision, *, first_layout):
     parent, icons = layout.parent, layout.icons
@@ -668,6 +688,8 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
     worker_flags = subprocess.CREATE_NEW_PROCESS_GROUP if console else subprocess.CREATE_NO_WINDOW
     sizes = [(width, height) for _, _, width, height in child_rects]
     fps, rows, cap, brightness, pause_when_covered = display_settings(config)
+    cycle = wallpaper_cycle_settings(config)
+    fixed_roms = {rom for _, rom in games} if not scanned else set()
     rules = PlaybackRules.from_config(config)
     state = WindowsPlaybackState(USER, KERNEL) if rules.desktop_only or rules.apps or rules.battery or rules.remote else None
     grid_settings = {"max_rows": min(rows or 4, 4), "per_monitor": cap}
@@ -702,16 +724,23 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
         paused_at = time.monotonic() if pause_reason else None
         if not pause_reason and not KERNEL.SetEvent(active):
             raise RuntimeError("Could not start wallpaper playback.")
-        cfg = dict(config, cycle_enabled=False, fade_enabled=False, independent_max_fps=fps,
+        cfg = dict(config, fade_enabled=False, independent_max_fps=fps,
                    save_dir=str(profile / "save"), overlay={"enabled": False, **config.get("overlay", {})})
+        cfg.update(cycle)
         for key in ("system_dir", "assets_dir"):
             if cfg.get(key):
                 cfg[key] = str((profile / cfg[key]).resolve())
         aspect_paths = []
         game_by_tile = []
         launch_deadlines = []
+        rotation_paths = []
+        rotation_catalogs = {}
+        rotation_lists = None
+        replacing = None
+        next_rotation = 0.0
         startup_timeout = max(1, float(config.get("worker_start_hang_timeout_seconds", 45)))
         failed = set()
+        failed_roms = set()
         tile_indices = [[] for _ in monitors]
         visibility = DesktopVisibility(USER, WINDOW_ENUM) if pause_when_covered else None
         paused_monitors = {}
@@ -743,23 +772,35 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
         if track_monitors and not pause_reason:
             refresh_monitor_pauses()
 
-        def launch(system, rom, monitor_index):
+        def launch(system, rom, monitor_index, *, index=None):
             nonlocal pending_worker
-            index = len(workers)
+            reuse = index is not None
+            if not reuse:
+                index = len(workers)
             spec_path = workspace.path / f"tile-{index + 1}.json"
             gate = spec_path.with_suffix(".start")
+            aspect_path = spec_path.with_suffix(".aspect")
+            rotation_path = spec_path.with_suffix(".rotate")
             x, y, _, _ = child_rects[monitor_index]
             visibility_event = f"{playback_event}_Tile{index + 1}"
-            tile_event = KERNEL.CreateEventW(None, True, monitor_index not in paused_monitors, visibility_event)
-            if not tile_event:
-                raise ct.WinError(ct.get_last_error())
-            tile_events.append(tile_event)
-            spec = dict(system=system, rom=str(rom), index=index, cfg=cfg, parent=parent,
+            if reuse:
+                for path in (gate, aspect_path, rotation_path):
+                    path.unlink(missing_ok=True)
+                set_visibility(tile_events[index], monitor_index in paused_monitors)
+            else:
+                tile_event = KERNEL.CreateEventW(None, True, monitor_index not in paused_monitors, visibility_event)
+                if not tile_event:
+                    raise ct.WinError(ct.get_last_error())
+                tile_events.append(tile_event)
+            rotate = bool(cycle["cycle_enabled"] and rom not in fixed_roms and system.get("rom_dir"))
+            spec = dict(system=system, rom=str(rom), index=index, cfg=dict(cfg, cycle_enabled=rotate), parent=parent,
                         insert_after=icons, rect=(x, y, 1, 1),
                         wallpaper_geometry=geometry.tag, title=rom.stem, log=log_path,
                         brightness=brightness, playback_event=playback_event,
                         visibility_event=visibility_event,
-                        duration=0, gate=str(gate), hide_cursor=False, content_dir=str(workspace.path))
+                        duration=duration_seconds(cfg, system=system) if rotate else 0,
+                        rotation_due=str(rotation_path) if rotate else None,
+                        gate=str(gate), hide_cursor=False, content_dir=str(workspace.path))
             spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
             command = [sys.executable]
             if not getattr(sys, "frozen", False):
@@ -768,13 +809,31 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
             pending_worker = subprocess.Popen(command, creationflags=worker_flags)
             if not saver._assign_worker_to_job(job, pending_worker):
                 raise RuntimeError(f"Could not assign wallpaper tile {index + 1} to its Job.")
-            workers.append(pending_worker)
+            if reuse:
+                workers[index] = pending_worker
+                game_by_tile[index] = (system, rom)
+                launch_deadlines[index] = time.monotonic() + startup_timeout
+            else:
+                workers.append(pending_worker)
+                aspect_paths.append(aspect_path)
+                rotation_paths.append(rotation_path)
+                game_by_tile.append((system, rom))
+                launch_deadlines.append(time.monotonic() + startup_timeout)
+                tile_indices[monitor_index].append(index)
             pending_worker = None
-            aspect_paths.append(spec_path.with_suffix(".aspect"))
-            game_by_tile.append((system, rom))
-            launch_deadlines.append(time.monotonic() + startup_timeout)
             gate.touch()  # The core starts only after its worker belongs to the Job.
-            tile_indices[monitor_index].append(index)
+
+        def rotation_catalog(system):
+            nonlocal rotation_lists
+            key = system["_config_path"]
+            if key not in rotation_catalogs:
+                catalog = scanned.get(key)
+                if catalog is None:
+                    if rotation_lists is None:
+                        rotation_lists = WallpaperLists(profile)
+                    catalog = rotation_lists.catalog_games(system, scan_roms(system))
+                rotation_catalogs[key] = [(machine, rom.resolve()) for machine, rom in catalog]
+            return rotation_catalogs[key]
 
         seeds_per_monitor, extra_seeds = divmod(len(games), len(monitors))
         start = 0
@@ -862,6 +921,15 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     if layout_changed(layout, revision, power, multi_monitor):
                         print("[wallpaper] desktop layout changed; rebuilding wallpaper", flush=True)
                         return REBUILD_DESKTOP
+                    system, rom = game_by_tile[index]
+                    failed_roms.add(rom)
+                    if replacing is not None and replacing[0] == index:
+                        _, monitor_index, previous = replacing
+                        print(f"[wallpaper] rotation failed for tile {index + 1} / {rom.name}; "
+                              f"restoring {previous[1].name} (code {status})", flush=True)
+                        launch(*previous, monitor_index, index=index)
+                        replacing = None
+                        continue
                     if not scanned:
                         raise RuntimeError(f"Wallpaper tile {index + 1} exited (code {status}).")
                     failed.add(index)
@@ -869,7 +937,6 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                         if index in indices:
                             indices.remove(index)
                             break
-                    system, rom = game_by_tile[index]
                     print(f"[wallpaper] skipped {system['id']} / {rom.name} (code {status})", flush=True)
                     layout_published = False
             living = [index for index in range(len(workers)) if index not in failed]
@@ -929,6 +996,28 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                           f"aspects={[round(a, 3) for a in monitor_aspects]}", flush=True)
                 geometry.publish(rects)
                 layout_published = True
+                replacing = None
+            if cycle["cycle_enabled"] and layout_published and now >= next_rotation:
+                next_rotation = now + 1.0
+                playing = [game_by_tile[index] for index in living]
+                # Serve the longest-waiting tile first when several are due.
+                due = sorted((rotation_paths[index].stat().st_mtime_ns, index, monitor_index)
+                             for monitor_index, indices in enumerate(tile_indices)
+                             if monitor_index not in paused_monitors
+                             for index in indices if rotation_paths[index].is_file())
+                for _, index, monitor_index in due:
+                    current = game_by_tile[index]
+                    replacement = wallpaper_rotation_pick(rotation_catalog(current[0]), playing, failed_roms)
+                    if replacement is not None:
+                        replacing = (index, monitor_index, current)
+                        break
+                if replacing is not None:
+                    index, monitor_index, current = replacing
+                    print(f"[wallpaper] rotating tile {index + 1}: {current[1].name} -> {replacement[1].name}", flush=True)
+                    workers[index].kill()
+                    workers[index].wait(timeout=5)
+                    launch(*replacement, monitor_index, index=index)
+                    layout_published = False
             time.sleep(0.1)
     finally:
         try:
@@ -985,6 +1074,7 @@ def supervise(args):
     def reload_settings():
         config = load_config(config_path)
         display_settings(config)
+        wallpaper_cycle_settings(config)
         PlaybackRules.from_config(config)
         if not isinstance(config.get("overlay", {}), dict):
             raise ValueError("overlay must be a JSON object.")

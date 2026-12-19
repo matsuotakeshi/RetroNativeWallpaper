@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from settings_store import (SettingsDocument, GENERAL, TITLE, GROUP, WEIGHTS, DISABLED, WALLPAPER_BRIGHTNESS,
+from settings_store import (SettingsDocument, GENERAL, TITLE, GROUP, WEIGHTS, DISABLED, WALLPAPER_BRIGHTNESS, WALLPAPER_CYCLE,
                             WALLPAPER_PAUSE_COVERED, WALLPAPER_PLAYBACK,
                             display_values, group_options, group_rows)
 
@@ -23,6 +23,8 @@ WALLPAPER_FIELDS = {
     "tile_rows": "縦の最大行数（0: 自動、上限4）",
     "max_slots_per_monitor": "モニターごとの最大枠数",
     "independent_max_fps": "映像の上限 FPS",
+    "cycle_seconds": None,
+    "independent_jitter_seconds": None,
     "log_output_enabled": None,
 }
 
@@ -107,7 +109,8 @@ class SettingsDialog:
             (_tr('グループ表示'), GROUP, _tr('非同期表示を有効にした全画面起動で抽選します。割合は 50:50 や 15:85 のように指定できます。\n上限 FPS は全般の上限との小さい方です。枠数・負荷上限・グループ構成は既存設定を維持します。')),
         )
         if wallpaper:
-            general = (*[replace(field, label=WALLPAPER_FIELDS[field.path[0]] or field.label)
+            general = (WALLPAPER_CYCLE,
+                       *[replace(field, label=WALLPAPER_FIELDS[field.path[0]] or field.label)
                          for field in GENERAL if field.path[0] in WALLPAPER_FIELDS],
                        WALLPAPER_BRIGHTNESS, WALLPAPER_PAUSE_COVERED)
             values[('overlay', 'enabled')] = document.data.get('overlay', {}).get('enabled', False)

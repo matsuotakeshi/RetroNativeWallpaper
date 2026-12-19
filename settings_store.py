@@ -114,6 +114,7 @@ GROUP = (
     Field(('single_system_mode', 'max_fps'), 'グループ表示の上限 FPS', 25, minimum=1),
 )
 WALLPAPER_BRIGHTNESS = Field(('wallpaper_brightness',), '壁紙の輝度（%）', 100, 'int', 0, 100)
+WALLPAPER_CYCLE = Field(('cycle_enabled',), 'ROMの自動切り替えを有効にする', False, 'bool')
 WALLPAPER_PAUSE_COVERED = Field(('wallpaper_pause_when_covered',), '覆われたモニターの壁紙を一時停止する', True, 'bool')
 WALLPAPER_DESKTOP_ONLY = Field(('wallpaper_desktop_only',), 'デスクトップ表示時のみ再生する', False, 'bool')
 WALLPAPER_PAUSE_APPS = Field(('wallpaper_pause_on_foreground_apps',), '指定アプリが前面にあるとき一時停止する', False, 'bool')
@@ -125,7 +126,7 @@ WALLPAPER_PLAYBACK = (
     WALLPAPER_PAUSE_APPS, WALLPAPER_FOREGROUND_APPS,
 )
 FIELDS = {field.path: field for field in (
-    *GENERAL, *TITLE, *GROUP, WALLPAPER_BRIGHTNESS, WALLPAPER_PAUSE_COVERED, *WALLPAPER_PLAYBACK)}
+    *GENERAL, *TITLE, *GROUP, WALLPAPER_BRIGHTNESS, WALLPAPER_CYCLE, WALLPAPER_PAUSE_COVERED, *WALLPAPER_PLAYBACK)}
 WEIGHTS = (GROUP[1].path, GROUP[2].path)
 DISABLED = ('single_system_mode', 'disabled_systems')
 

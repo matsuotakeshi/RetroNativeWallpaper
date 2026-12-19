@@ -1,10 +1,33 @@
 import sys
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 if sys.platform == "win32":
     import native_wallpaper as wallpaper
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows wallpaper supervisor")
+class WallpaperRotationTests(unittest.TestCase):
+    def test_uses_saver_timing_and_machine_overrides(self):
+        self.assertEqual(wallpaper.wallpaper_cycle_settings({}), {"cycle_enabled": False})
+        config = wallpaper.wallpaper_cycle_settings({"cycle_enabled": True})
+        self.assertEqual((config["cycle_seconds"], config["independent_jitter_seconds"]), (240, 60))
+        config = wallpaper.wallpaper_cycle_settings({
+            "cycle_enabled": True, "cycle_seconds": 90, "independent_jitter_seconds": 0})
+        self.assertEqual(wallpaper.duration_seconds(config), 90)
+        self.assertEqual(wallpaper.duration_seconds(config, system={"cycle_seconds": 30}), 30)
+
+    def test_excludes_playing_titles_and_failed_roms_and_preserves_candidate_settings(self):
+        machine = {"id": "nes"}
+        playing = [(machine, Path("Duck Hunt (World).zip")), (machine, Path("Clu Clu Land.zip"))]
+        failed = Path("F-1 Race.zip")
+        alternative = (dict(machine, _favorite_startup_input={"enabled": True}), Path("Ice Climber.zip"))
+        unavailable = [*playing, (machine, Path("Duck Hunt (Japan).zip")), (machine, failed)]
+        self.assertIsNone(wallpaper.wallpaper_rotation_pick(unavailable, playing, {failed}))
+        self.assertEqual(wallpaper.wallpaper_rotation_pick([*unavailable, alternative], playing, {failed}),
+                         alternative)
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows wallpaper supervisor")

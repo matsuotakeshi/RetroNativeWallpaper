@@ -153,6 +153,8 @@ def run_slot(api, spec_path, *, window_factory=None, wait_until_active=None):
             {system['id']: [rom]}, cfg, Path(folder), set(), max_attempts=1, worker_mode=True,
             single_core_process=True)
         duration = spec['duration']
+        rotation_due = spec.get('rotation_due')
+        rotation_requested = False
         fade = max(0, float(cfg.get('fade_duration_ms', 800)) / 1000) if cfg.get('fade_enabled', True) else 0
         pacer = FramePacer(av.timing.fps, cfg.get('independent_max_fps', 30), time.monotonic())
         print(f'[timing] slot={index+1} core_fps={av.timing.fps:.3f} display_fps={1/pacer.display_period:.3f}', flush=True)
@@ -207,12 +209,16 @@ def run_slot(api, spec_path, *, window_factory=None, wait_until_active=None):
                 if core.frame_bytes and index + 1 not in getattr(win, "_startup_unfaded_slots", ()):
                     startup.arm_presentation(win, [index + 1], alpha)
                 win.present()
-            if start is not None and cfg.get('cycle_enabled', True) and elapsed >= duration:
-                # Commit a fully black final frame before discarding this window/process.
-                win.begin_composite()
-                win.present()
-                api.write_runtime_trace('SLOT_COMPLETE', slot=index + 1, system=system['name'], rom=rom.name)
-                api.hard_exit_process(COMPLETE)
+            if start is not None and not rotation_requested and cfg.get('cycle_enabled', True) and elapsed >= duration:
+                if rotation_due:
+                    Path(rotation_due).touch()
+                    rotation_requested = True
+                else:
+                    # Commit a fully black final frame before discarding this window/process.
+                    win.begin_composite()
+                    win.present()
+                    api.write_runtime_trace('SLOT_COMPLETE', slot=index + 1, system=system['name'], rom=rom.name)
+                    api.hard_exit_process(COMPLETE)
             time.sleep(pacer.delay(time.monotonic()))
 
 
