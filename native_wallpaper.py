@@ -3,10 +3,12 @@
 import argparse
 import ctypes as ct
 from ctypes import wintypes as wt
+from itertools import zip_longest
 import json
 import math
 from pathlib import Path
 import signal
+from statistics import median
 import subprocess
 import sys
 import threading
@@ -15,7 +17,8 @@ import time
 from desktop_launch import _object_name
 from independent_slots import run_slot
 from process_cleanup import close_job
-from screen_layout import build_wallpaper_slots
+from rom_catalog import scan_roms
+from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grid
 from system_config import read_system_config
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from worker_workspace import WorkerWorkspace
@@ -187,7 +190,11 @@ class WallpaperWindow(saver.GDIWindow):
             temporary.write_text(str(aspect), encoding="ascii")
             temporary.replace(self.aspect_path)
             self.aspect_reported = True
-        super().draw_frame_to_rect(frame_bytes, src_w, src_h, src_pitch, pixel_format, aspect, *rect, **kwargs)
+        if self.layout_ready:
+            super().draw_frame_to_rect(frame_bytes, src_w, src_h, src_pitch, pixel_format, aspect, *rect, **kwargs)
+
+    def _fit_inside(self, src_w, src_h, display_aspect, x, y, w, h):
+        return cover_wallpaper_cell(display_aspect, x, y, w, h)
 
     def present(self):
         if not self.layout_ready:
@@ -198,7 +205,8 @@ class WallpaperWindow(saver.GDIWindow):
             if not USER.SetWindowPos(self.hwnd, self.insert_after, 0, 0, 0, 0, flags):
                 raise ct.WinError(ct.get_last_error())
             self.wallpaper_visible = True
-            print(f"[wallpaper] tile={self.tile_index + 1} first frame shown hwnd={self.hwnd}", flush=True)
+            sys.stdout.write(f"[wallpaper] tile={self.tile_index + 1} first frame shown hwnd={self.hwnd}\n")
+            sys.stdout.flush()
 
 
 def worker(spec_path):
@@ -231,6 +239,34 @@ def confirm_stop(approved):
               f"{ct.get_last_error()}); continuing", file=sys.stderr, flush=True)
 
 
+def wallpaper_title_key(system, rom):
+    # Ignore common filename metadata, such as region and revision tags.
+    title = rom.stem.split(" (", 1)[0].split(" [", 1)[0]
+    return system["id"], title.casefold()
+
+
+def wallpaper_fill_candidates(games, limit):
+    systems = {system["_config_path"]: system for system, _ in games if system.get("rom_dir")}
+    seen = {wallpaper_title_key(system, rom) for system, rom in games}
+    used_paths = {rom for _, rom in games}
+    catalogs = [sorted(scan_roms(system), key=lambda path: str(path).casefold())
+                for system in systems.values()]
+    extras = []
+    for group in zip_longest(*catalogs):
+        for system, rom in zip(systems.values(), group):
+            if rom is None or wallpaper_title_key(system, rom) in seen:
+                continue
+            path = rom.resolve()
+            if path in used_paths:
+                continue
+            seen.add(wallpaper_title_key(system, rom))
+            used_paths.add(path)
+            extras.append((system, path))
+            if len(extras) == limit:
+                return extras
+    return extras
+
+
 def run_wallpaper(games, seconds):
     require_default_input_desktop()
     USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
@@ -256,13 +292,15 @@ def run_wallpaper(games, seconds):
     try:
         workspace = WorkerWorkspace()
         geometry = Geometry()
-        gate = workspace.path / "start"
         cfg = {"cycle_enabled": False, "fade_enabled": False,
                "overlay": {"enabled": False}, "independent_max_fps": 30}
         aspect_paths = []
-        for index, (system, rom) in enumerate(games):
+
+        def launch(system, rom):
+            nonlocal pending_worker
+            index = len(workers)
             spec_path = workspace.path / f"tile-{index + 1}.json"
-            aspect_paths.append(spec_path.with_suffix(".aspect"))
+            gate = spec_path.with_suffix(".start")
             spec = dict(system=system, rom=str(rom), index=index, cfg=cfg, parent=parent,
                         insert_after=icons, rect=(origin_x, origin_y, 1, 1),
                         wallpaper_geometry=geometry.tag,
@@ -274,12 +312,16 @@ def run_wallpaper(games, seconds):
                 raise RuntimeError(f"Could not assign wallpaper tile {index + 1} to its Job.")
             workers.append(pending_worker)
             pending_worker = None
-        # No core starts until every worker is covered by the kill-on-close Job.
-        gate.touch()
-        print(f"[wallpaper] primary={dimensions} workers={','.join(str(p.pid) for p in workers)} "
-              f"parent={parent} icon_layer={icons}; Ctrl+C opens the stop confirmation", flush=True)
+            aspect_paths.append(spec_path.with_suffix(".aspect"))
+            gate.touch()  # The core starts only after its worker belongs to the Job.
+
+        for system, rom in games:
+            launch(system, rom)
+        print(f"[wallpaper] primary={dimensions} parent={parent} icon_layer={icons}; "
+              "Ctrl+C opens the stop confirmation", flush=True)
         deadline = time.monotonic() + seconds if seconds is not None else math.inf
         layout_published = False
+        rows = None
         while time.monotonic() < deadline and not approved.is_set():
             if stop_requested:
                 stop_requested = False
@@ -298,10 +340,22 @@ def run_wallpaper(games, seconds):
                     raise RuntimeError(f"Wallpaper tile {index} exited (code {status}).")
             if not layout_published and all(path.is_file() for path in aspect_paths):
                 aspects = [float(path.read_text(encoding="ascii")) for path in aspect_paths]
-                rects = build_wallpaper_slots(width, height, aspects)
+                if rows is None:
+                    aspect = median(aspects)
+                    columns, rows = wallpaper_grid(width, height, aspect, len(games), MAX_TILES)
+                    wanted = columns * rows
+                    if wanted > len(games):
+                        extras = wallpaper_fill_candidates(games, wanted - len(games))
+                        columns, rows = wallpaper_grid(width, height, aspect, len(games), len(games) + len(extras))
+                        for system, rom in extras[:columns * rows - len(games)]:
+                            launch(system, rom)
+                    if len(workers) > len(aspects):
+                        continue  # Wait for the extra games before sizing the cells.
+                rects = build_wallpaper_slots(width, height, aspects, rows=rows)
                 geometry.publish([(origin_x + x, origin_y + y, w, h) for x, y, w, h in rects])
                 row_sizes = [sum(rect[1] == y for rect in rects) for y in sorted({r[1] for r in rects})]
-                print(f"[wallpaper] rows={row_sizes} aspects={[round(a, 3) for a in aspects]} "
+                print(f"[wallpaper] rows={row_sizes} workers={','.join(str(p.pid) for p in workers)} "
+                      f"aspects={[round(a, 3) for a in aspects]} "
                       f"rects={rects}", flush=True)
                 layout_published = True
             time.sleep(0.1)
@@ -327,7 +381,7 @@ def main():
     parser.add_argument("--system-config", required=True, type=Path, action="append",
                         help="One shared system JSON or one per ROM in the same order")
     parser.add_argument("--rom", required=True, type=Path, action="append",
-                        help="Specify once for full-screen, or repeat for up to four rows")
+                        help="Specify games to keep in the layout; empty cells use the same systems")
     parser.add_argument("--seconds", type=float, help="Stop automatically after this many seconds")
     args = parser.parse_args()
     if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):

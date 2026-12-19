@@ -1,6 +1,6 @@
 import unittest
 
-from screen_layout import build_wallpaper_slots
+from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grid
 
 
 class WallpaperLayoutTests(unittest.TestCase):
@@ -26,3 +26,14 @@ class WallpaperLayoutTests(unittest.TestCase):
         self.assertEqual(len({y for _, y, _, _ in rects}), 4)
         self.assertEqual(sum(w * h for _, _, w, h in rects), width * height)
         self.assertTrue(all(w > 0 and h > 0 for _, _, w, h in rects))
+
+    def test_grid_adds_games_to_limit_edge_cropping(self):
+        self.assertEqual(wallpaper_grid(1920, 1080, 1.306, 4, 64), (4, 3))
+        self.assertEqual(wallpaper_grid(1920, 1080, 1.306, 4, 4), (2, 2))
+        self.assertEqual(wallpaper_grid(3440, 1080, 4 / 3, 4, 64), (7, 3))
+        self.assertEqual(wallpaper_grid(1080, 1920, 4 / 3, 4, 64)[1], 4)
+
+    def test_cover_extends_only_the_dimension_that_needs_cropping(self):
+        self.assertEqual(cover_wallpaper_cell(4 / 3, 0, 0, 480, 360), (0, 0, 480, 360))
+        self.assertEqual(cover_wallpaper_cell(1.306, 0, 0, 480, 360), (0, -4, 480, 368))
+        self.assertEqual(cover_wallpaper_cell(2, 0, 0, 480, 360), (-120, 0, 720, 360))

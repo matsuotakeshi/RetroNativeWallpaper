@@ -88,21 +88,36 @@ def build_windowed_slots(width: int, height: int, count: int, gap_pixels=0):
     return rects
 
 
-def build_wallpaper_slots(width, height, aspects):
+def wallpaper_grid(width, height, aspect, minimum, maximum):
+    """Prefer a complete grid that needs the least edge cropping."""
+    choices = []
+    for rows in range(1, min(4, height, maximum) + 1):
+        for columns in range((minimum + rows - 1) // rows, min(width, maximum // rows) + 1):
+            cell_aspect = width * rows / (height * columns)
+            visible = min(aspect / cell_aspect, cell_aspect / aspect)
+            choices.append((-round(visible, 12), columns * rows, columns, rows))
+    if not choices:
+        raise ValueError("The monitor cannot fit the requested wallpaper grid.")
+    _, _, columns, rows = min(choices)
+    return columns, rows
+
+
+def build_wallpaper_slots(width, height, aspects, rows=None):
     """Choose up to four balanced rows by the total fitted video area."""
     best = None
     best_area = -1
-    for rows in range(1, min(4, height, len(aspects)) + 1):
-        columns, extra = divmod(len(aspects), rows)
+    available_rows = (rows,) if rows is not None else range(1, min(4, height, len(aspects)) + 1)
+    for row_count in available_rows:
+        columns, extra = divmod(len(aspects), row_count)
         if columns + bool(extra) > width:
             continue
         rects = []
-        for row in range(rows):
+        for row in range(row_count):
             count = columns + (row < extra)
             row_aspects = aspects[len(rects):len(rects) + count]
             total = sum(row_aspects)
-            y = height * row // rows
-            next_y = height * (row + 1) // rows
+            y = height * row // row_count
+            next_y = height * (row + 1) // row_count
             x = 0
             used = 0.0
             for col, aspect in enumerate(row_aspects, 1):
@@ -121,6 +136,15 @@ def build_wallpaper_slots(width, height, aspects):
     if best is None:
         raise ValueError("The monitor cannot fit the requested wallpaper tiles.")
     return best
+
+
+def cover_wallpaper_cell(aspect, x, y, width, height):
+    """Fill the backing bitmap without stretching; its bounds clip excess pixels."""
+    if width / height > aspect:
+        draw_width, draw_height = width, round(width / aspect)
+    else:
+        draw_width, draw_height = round(height * aspect), height
+    return x + (width - draw_width) // 2, y + (height - draw_height) // 2, draw_width, draw_height
 
 
 def fit_inside( src_w: int, src_h: int, display_aspect: float,
