@@ -102,7 +102,8 @@ GROUP = (
     Field(('single_system_mode', 'max_fps'), 'グループ表示の上限 FPS', 25, minimum=1),
 )
 WALLPAPER_BRIGHTNESS = Field(('wallpaper_brightness',), '壁紙の輝度（%）', 100, 'int', 0, 100)
-FIELDS = {field.path: field for field in (*GENERAL, *TITLE, *GROUP, WALLPAPER_BRIGHTNESS)}
+WALLPAPER_PAUSE_COVERED = Field(('wallpaper_pause_when_covered',), '覆われたモニターの壁紙を一時停止する', True, 'bool')
+FIELDS = {field.path: field for field in (*GENERAL, *TITLE, *GROUP, WALLPAPER_BRIGHTNESS, WALLPAPER_PAUSE_COVERED)}
 WEIGHTS = (GROUP[1].path, GROUP[2].path)
 DISABLED = ('single_system_mode', 'disabled_systems')
 

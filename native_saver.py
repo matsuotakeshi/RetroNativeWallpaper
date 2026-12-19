@@ -2950,7 +2950,8 @@ class LibretroCore:
         from core_callbacks import raise_pending
         raise_pending(self)
         self._run_frame_index += 1
-        if self._startup_input is not None and self._startup_input.advance(time.monotonic()):
+        if self._startup_input is not None and self._startup_input.advance(
+                getattr(self, '_startup_input_clock', time.monotonic)()):
             if getattr(self._startup_input, 'favorite', False):
                 from favorite_input import input_summary
                 print(f"[favorite-input] {self._startup_input_label} {input_summary(self._startup_input.config)} pressed", flush=True)

@@ -28,6 +28,7 @@ from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
 from wallpaper_lists import WallpaperListDialog, WallpaperLists
+from wallpaper_visibility import DesktopVisibility
 from worker_workspace import WorkerWorkspace
 
 
@@ -383,6 +384,7 @@ def worker(spec_path):
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     geometry = Geometry(spec["wallpaper_geometry"])
     active = None
+    visible = None
 
     def create_window(**kwargs):
         return WallpaperWindow(insert_after=spec["insert_after"], tile_index=spec["index"],
@@ -390,27 +392,42 @@ def worker(spec_path):
                                brightness=spec["brightness"], **kwargs)
 
     def wait_until_active(win):
-        status = KERNEL.WaitForSingleObject(active, 0)
-        if status == 0:
-            return False
-        while status == WAIT_TIMEOUT:
+        waited = False
+        while True:
+            waiting_for = active
+            status = KERNEL.WaitForSingleObject(waiting_for, 0)
+            # Allow a covered tile to measure its first frame so it cannot block
+            # layout on a different monitor. Sleep before the next emulated frame.
+            if status == 0 and win.aspect_reported:
+                waiting_for = visible
+                status = KERNEL.WaitForSingleObject(waiting_for, 0)
+            if status == 0:
+                return waited
+            if status != WAIT_TIMEOUT:
+                raise ct.WinError(ct.get_last_error())
+            waited = True
             win.pump()
             if win.should_close or not USER.IsWindow(spec["parent"]):
                 saver.hard_exit_process(0)
-            status = KERNEL.WaitForSingleObject(active, 50)
-        if status != 0:
-            raise RuntimeError("Could not wait for wallpaper playback to resume.")
-        return True
+            if win.aspect_reported:
+                resize_tile(saver, win, geometry, win.tile_index)
+            if KERNEL.WaitForSingleObject(waiting_for, 50) not in (0, WAIT_TIMEOUT):
+                raise ct.WinError(ct.get_last_error())
 
     try:
         active = KERNEL.OpenEventW(SYNCHRONIZE, False, spec["playback_event"])
         if not active:
             raise RuntimeError("Could not open the wallpaper playback event.")
+        visible = KERNEL.OpenEventW(SYNCHRONIZE, False, spec["visibility_event"])
+        if not visible:
+            raise RuntimeError("Could not open the wallpaper visibility event.")
         with wallpaper_logging(spec.get("log")):
             run_slot(saver, spec_path, window_factory=create_window, wait_until_active=wait_until_active)
     finally:
         if active:
             KERNEL.CloseHandle(active)
+        if visible:
+            KERNEL.CloseHandle(visible)
         geometry.close()
 
 
@@ -499,7 +516,8 @@ def wallpaper_logging(path):
 def display_settings(config):
     from settings_store import FIELDS
     values = (("independent_max_fps", 30), ("tile_rows", 0),
-              ("max_slots_per_monitor", MAX_TILES), ("wallpaper_brightness", 100))
+              ("max_slots_per_monitor", MAX_TILES), ("wallpaper_brightness", 100),
+              ("wallpaper_pause_when_covered", True))
     return [FIELDS[(key,)].parse(config.get(key, default)) for key, default in values]
 
 
@@ -509,7 +527,7 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
     multi_monitor = bool(config.get("multi_monitor", True))
     monitors, child_rects = layout.monitors, layout.child_rects
     sizes = [(width, height) for _, _, width, height in child_rects]
-    fps, rows, cap, brightness = display_settings(config)
+    fps, rows, cap, brightness, pause_when_covered = display_settings(config)
     grid_settings = {"max_rows": min(rows or 4, 4), "per_monitor": cap}
     capacity = cap * len(monitors)
     if len(games) > capacity:
@@ -527,6 +545,7 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
     list_dialog = None
     geometry = None
     active = None
+    tile_events = []
     try:
         workspace = WorkerWorkspace()
         geometry = Geometry()
@@ -549,6 +568,27 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
         startup_timeout = max(1, float(config.get("worker_start_hang_timeout_seconds", 45)))
         failed = set()
         tile_indices = [[] for _ in monitors]
+        visibility = DesktopVisibility(USER, WINDOW_ENUM) if pause_when_covered else None
+        covered = set()
+
+        def set_visibility(handle, obscured):
+            update = KERNEL.ResetEvent if obscured else KERNEL.SetEvent
+            if not update(handle):
+                raise ct.WinError(ct.get_last_error())
+
+        def refresh_coverage():
+            nonlocal covered
+            current = visibility.covered(monitors, {layout.shell, parent, icons, power.hwnd})
+            for monitor_index in sorted(current ^ covered):
+                obscured = monitor_index in current
+                for index in tile_indices[monitor_index]:
+                    set_visibility(tile_events[index], obscured)
+                state = "paused: covered" if obscured else "resumed: uncovered"
+                print(f"[wallpaper] monitor={monitor_index + 1} {state}", flush=True)
+            covered = current
+
+        if visibility is not None and not pause_reason:
+            refresh_coverage()
 
         def launch(system, rom, monitor_index):
             nonlocal pending_worker
@@ -556,10 +596,16 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
             spec_path = workspace.path / f"tile-{index + 1}.json"
             gate = spec_path.with_suffix(".start")
             x, y, _, _ = child_rects[monitor_index]
+            visibility_event = f"{playback_event}_Tile{index + 1}"
+            tile_event = KERNEL.CreateEventW(None, True, monitor_index not in covered, visibility_event)
+            if not tile_event:
+                raise ct.WinError(ct.get_last_error())
+            tile_events.append(tile_event)
             spec = dict(system=system, rom=str(rom), index=index, cfg=cfg, parent=parent,
                         insert_after=icons, rect=(x, y, 1, 1),
                         wallpaper_geometry=geometry.tag, title=rom.stem, log=log_path,
                         brightness=brightness, playback_event=playback_event,
+                        visibility_event=visibility_event,
                         duration=0, gate=str(gate), hide_cursor=False, content_dir=str(workspace.path))
             spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
             command = [sys.executable]
@@ -593,12 +639,15 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
         while time.monotonic() < deadline and not stop.poll():
             reason = power.pause_reason()
             now = time.monotonic()
-            if (power.layout_revision != revision or now >= next_monitor_check
+            check_monitors = now >= next_monitor_check
+            if (power.layout_revision != revision or check_monitors
                     or not USER.IsWindow(parent)):
                 if layout_changed(layout, revision, power, multi_monitor):
                     print("[wallpaper] desktop layout changed; rebuilding wallpaper", flush=True)
                     return REBUILD_DESKTOP
                 next_monitor_check = now + DESKTOP_POLL_SECONDS
+            if visibility is not None and not reason and (check_monitors or pause_reason):
+                refresh_coverage()
             if reason != pause_reason:
                 update = KERNEL.ResetEvent if reason else KERNEL.SetEvent
                 if not update(active):
@@ -693,7 +742,9 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     if not indices:
                         donor = max(tile_indices, key=len)
                         if len(donor) > 1:
-                            indices.append(donor.pop())
+                            moved = donor.pop()
+                            indices.append(moved)
+                            set_visibility(tile_events[moved], monitor_index in covered)
                         elif len(workers) < MAX_TILES:
                             system, rom = game_by_tile[living[0]]
                             launch(system, rom, monitor_index)
@@ -728,6 +779,8 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     geometry.close()
                 if active:
                     KERNEL.CloseHandle(active)
+                for handle in tile_events:
+                    KERNEL.CloseHandle(handle)
                 if list_dialog is not None:
                     list_dialog.close()
 

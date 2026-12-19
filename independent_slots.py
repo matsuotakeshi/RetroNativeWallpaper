@@ -158,6 +158,9 @@ def run_slot(api, spec_path, *, window_factory=None, wait_until_active=None):
         print(f'[timing] slot={index+1} core_fps={av.timing.fps:.3f} display_fps={1/pacer.display_period:.3f}', flush=True)
         start = None
         calls = 0
+        paused_seconds = 0.0
+        if wait_until_active is not None:
+            core._startup_input_clock = lambda: time.monotonic() - paused_seconds
         while True:
             win.pump()
             if win.should_close or not api.user32.IsWindow(spec['parent']):
@@ -168,9 +171,11 @@ def run_slot(api, spec_path, *, window_factory=None, wait_until_active=None):
                 paused_at = time.monotonic()
                 if wait_until_active(win):
                     resumed = time.monotonic()
+                    paused = resumed - paused_at
+                    paused_seconds += paused
                     pacer.next_run = pacer.next_display = resumed
                     if start is not None:
-                        start += resumed - paused_at
+                        start += paused
             if geometry is not None:
                 from tile_layout import resize_tile
                 resize_tile(api, win, geometry, index)

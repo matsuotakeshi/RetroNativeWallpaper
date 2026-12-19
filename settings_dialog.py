@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from settings_store import (SettingsDocument, GENERAL, TITLE, GROUP, WEIGHTS, DISABLED, WALLPAPER_BRIGHTNESS,
+                            WALLPAPER_PAUSE_COVERED,
                             display_values, group_options, group_rows)
 
 SYSTEM_NAMES = {
@@ -106,7 +107,8 @@ class SettingsDialog:
         )
         if wallpaper:
             general = (*[replace(field, label=WALLPAPER_FIELDS[field.path[0]] or field.label)
-                         for field in GENERAL if field.path[0] in WALLPAPER_FIELDS], WALLPAPER_BRIGHTNESS)
+                         for field in GENERAL if field.path[0] in WALLPAPER_FIELDS],
+                       WALLPAPER_BRIGHTNESS, WALLPAPER_PAUSE_COVERED)
             values[('overlay', 'enabled')] = document.data.get('overlay', {}).get('enabled', False)
             pages = ((_tr('全般'), general,
                       _tr('モニターの解像度とゲームの縦横比を起動時に取得します。縦の最大行数は4です。')),

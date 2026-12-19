@@ -75,6 +75,7 @@ ENGLISH = {
     "モニターごとの最大枠数": "Maximum tiles per monitor",
     "映像の上限 FPS": "Maximum display FPS",
     "壁紙の輝度（%）": "Wallpaper brightness (%)",
+    "覆われたモニターの壁紙を一時停止する": "Pause wallpaper on covered monitors",
     "RetroNativeWallpaper — ROM登録": "RetroNativeWallpaper — ROM lists",
     "ゲームを選んで登録・解除します。選択への反映は次回起動またはCtrl+Dです。": "Select a game to add or remove it. Changes apply on restart or Ctrl+D.",
     "ゲーム": "Game",
