@@ -1,4 +1,4 @@
-"""Run one silent libretro title behind the primary desktop's icons."""
+"""Run one or four silent libretro games behind the primary desktop's icons."""
 
 import argparse
 import ctypes as ct
@@ -6,13 +6,16 @@ from ctypes import wintypes as wt
 import json
 import math
 from pathlib import Path
+import signal
 import subprocess
 import sys
+import threading
 import time
 
 from desktop_launch import _object_name
 from independent_slots import run_slot
 from process_cleanup import close_job
+from screen_layout import build_windowed_slots
 from system_config import read_system_config
 from worker_workspace import WorkerWorkspace
 
@@ -52,6 +55,7 @@ SIGNATURES = {
     "GetUserObjectInformationW": (wt.BOOL, wt.HANDLE, ct.c_int, ct.c_void_p,
                                   wt.DWORD, ct.POINTER(wt.DWORD)),
     "GetSystemMetrics": (ct.c_int, ct.c_int),
+    "MessageBoxW": (ct.c_int, wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.UINT),
 }
 for name, (result, *args) in SIGNATURES.items():
     function = getattr(USER, name)
@@ -68,6 +72,12 @@ SWP_NOACTIVATE = 0x0010
 SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
 LWA_ALPHA = 2
+STOP_DIALOG_TITLE = "RetroNativeWallpaper の停止確認"
+MB_YESNO = 0x0004
+MB_ICONQUESTION = 0x0020
+MB_DEFBUTTON2 = 0x0100
+MB_SETFOREGROUND = 0x00010000
+IDYES = 6
 
 
 def require_default_input_desktop():
@@ -163,7 +173,7 @@ class WallpaperWindow(saver.GDIWindow):
             if not USER.SetWindowPos(self.hwnd, self.insert_after, 0, 0, 0, 0, flags):
                 raise ct.WinError(ct.get_last_error())
             self.wallpaper_visible = True
-            print(f"[wallpaper] first frame shown hwnd={self.hwnd}", flush=True)
+            print(f"[wallpaper] tile={self.tile_number} first frame shown hwnd={self.hwnd}", flush=True)
 
 
 def worker(spec_path):
@@ -172,61 +182,97 @@ def worker(spec_path):
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
 
     def create_window(**kwargs):
-        return WallpaperWindow(insert_after=spec["insert_after"], **kwargs)
+        window = WallpaperWindow(insert_after=spec["insert_after"], **kwargs)
+        window.tile_number = spec["index"] + 1
+        return window
 
     run_slot(saver, spec_path, window_factory=create_window)
 
 
-def run_wallpaper(system, rom, seconds):
+def confirm_stop(approved):
+    # Keep the confirmation on its own thread so the owner can still supervise
+    # the workers and honor an automatic stop while the dialog is open.
+    response = USER.MessageBoxW(
+        None, "動く壁紙を停止して、元の壁紙に戻しますか？", STOP_DIALOG_TITLE,
+        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND,
+    )
+    if response == IDYES:
+        approved.set()
+    elif response == 0:
+        print(f"[wallpaper] could not show stop confirmation (Win32 error "
+              f"{ct.get_last_error()}); continuing", file=sys.stderr, flush=True)
+
+
+def run_wallpaper(games, seconds):
     require_default_input_desktop()
     USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
     parent, icons = desktop_layer()
     dimensions = primary_rect()
-    rect = primary_child_rect(parent, *dimensions)
+    origin_x, origin_y, width, height = primary_child_rect(parent, *dimensions)
+    rects = build_windowed_slots(width, height, len(games))
     job = saver._create_worker_job_object()
     if not job:
         raise RuntimeError("Could not create the wallpaper worker Job.")
     workspace = None
-    proc = None
-    assigned = False
+    workers = []
+    pending_worker = None
+    stop_requested = False
+    approved = threading.Event()
+    dialog = None
+
+    def request_stop(_signum, _frame):
+        nonlocal stop_requested
+        stop_requested = True
+
+    previous_handler = signal.signal(signal.SIGINT, request_stop)
     try:
         workspace = WorkerWorkspace()
-        spec_path = workspace.path / "wallpaper.json"
         gate = workspace.path / "start"
         cfg = {"cycle_enabled": False, "fade_enabled": False,
                "overlay": {"enabled": False}, "independent_max_fps": 30}
-        spec = dict(system=system, rom=str(rom), index=0, cfg=cfg, parent=parent,
-                    insert_after=icons, rect=rect, duration=0, gate=str(gate),
-                    hide_cursor=False, content_dir=str(workspace.path))
-        spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
-        command = [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(spec_path)]
-        proc = subprocess.Popen(command, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
-        assigned = saver._assign_worker_to_job(job, proc)
-        if not assigned:
-            raise RuntimeError("Could not assign the wallpaper worker to its Job.")
+        for index, ((system, rom), (x, y, tile_width, tile_height)) in enumerate(zip(games, rects)):
+            spec_path = workspace.path / f"tile-{index + 1}.json"
+            spec = dict(system=system, rom=str(rom), index=index, cfg=cfg, parent=parent,
+                        insert_after=icons, rect=(origin_x + x, origin_y + y, tile_width, tile_height),
+                        duration=0, gate=str(gate), hide_cursor=False, content_dir=str(workspace.path))
+            spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+            command = [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(spec_path)]
+            pending_worker = subprocess.Popen(command, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+            if not saver._assign_worker_to_job(job, pending_worker):
+                raise RuntimeError(f"Could not assign wallpaper tile {index + 1} to its Job.")
+            workers.append(pending_worker)
+            pending_worker = None
+        # No core starts until every worker is covered by the kill-on-close Job.
         gate.touch()
-        print(f"[wallpaper] primary={dimensions} worker={proc.pid} parent={parent} "
-              f"icon_layer={icons}; Ctrl+C stops the wallpaper", flush=True)
+        print(f"[wallpaper] primary={dimensions} workers={','.join(str(p.pid) for p in workers)} "
+              f"parent={parent} icon_layer={icons}; Ctrl+C opens the stop confirmation", flush=True)
         deadline = time.monotonic() + seconds if seconds is not None else math.inf
-        while time.monotonic() < deadline:
-            status = proc.poll()
-            if status is not None:
-                raise RuntimeError(f"The wallpaper worker exited (code {status}).")
+        while time.monotonic() < deadline and not approved.is_set():
+            if stop_requested:
+                stop_requested = False
+                if dialog is None or not dialog.is_alive():
+                    dialog = threading.Thread(target=confirm_stop, args=(approved,), daemon=True)
+                    dialog.start()
             if not USER.IsWindow(parent) or (icons and not USER.IsWindow(icons)):
                 print("[wallpaper] Explorer desktop changed; stopping", flush=True)
                 break
             if primary_rect() != dimensions:
                 print("[wallpaper] primary display changed; stopping", flush=True)
                 break
+            for index, proc in enumerate(workers, 1):
+                status = proc.poll()
+                if status is not None:
+                    raise RuntimeError(f"Wallpaper tile {index} exited (code {status}).")
             time.sleep(0.1)
-    except KeyboardInterrupt:
-        pass
     finally:
         try:
             if workspace is not None:
-                workspace.cleanup(KERNEL, job, proc, assigned)
+                workspace.cleanup(KERNEL, job, pending_worker, assigned=False)
         finally:
-            close_job(KERNEL, job)
+            try:
+                close_job(KERNEL, job)
+            finally:
+                signal.signal(signal.SIGINT, previous_handler)
     print("[wallpaper] stopped", flush=True)
 
 
@@ -235,19 +281,34 @@ def main():
         worker(Path(sys.argv[2]))
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--system-config", required=True, type=Path)
-    parser.add_argument("--rom", required=True, type=Path)
+    parser.add_argument("--system-config", required=True, type=Path, action="append",
+                        help="One shared system JSON or one per ROM in the same order")
+    parser.add_argument("--rom", required=True, type=Path, action="append",
+                        help="Specify once for full-screen or four times for a 2x2 layout")
     parser.add_argument("--seconds", type=float, help="Stop automatically after this many seconds")
     args = parser.parse_args()
     if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
         parser.error("--seconds must be a finite positive number")
-    system = read_system_config(args.system_config.resolve())
-    if system.get("render_backend", "software") != "software":
-        parser.error("The wallpaper prototype requires a software-rendered core.")
-    if not args.rom.is_file():
-        parser.error(f"ROM not found: {args.rom}")
-    system["isolated_save_dir"] = True
-    run_wallpaper(system, args.rom.resolve(), args.seconds)
+    if len(args.rom) not in (1, 4):
+        parser.error("Specify either one ROM or four different ROMs.")
+    if len(args.system_config) not in (1, len(args.rom)):
+        parser.error("Specify one shared system config or one per ROM.")
+    roms = [rom.resolve() for rom in args.rom]
+    if len(set(roms)) != len(roms):
+        parser.error("Each tile must use a different ROM.")
+    systems = []
+    for path in args.system_config:
+        system = read_system_config(path.resolve())
+        if system.get("render_backend", "software") != "software":
+            parser.error(f"A software-rendered core is required: {path}")
+        system["isolated_save_dir"] = True
+        systems.append(system)
+    for rom in roms:
+        if not rom.is_file():
+            parser.error(f"ROM not found: {rom}")
+    if len(systems) == 1:
+        systems *= len(roms)
+    run_wallpaper(list(zip(systems, roms)), args.seconds)
 
 
 if __name__ == "__main__":
