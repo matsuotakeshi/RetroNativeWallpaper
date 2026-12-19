@@ -696,7 +696,8 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
         if not active:
             raise RuntimeError("Could not create the wallpaper playback event.")
         session_reason = power.pause_reason()
-        rule_reason = rules.reason(state, layout) if state is not None and not session_reason else None
+        rule_reason, focused_monitor = (rules.sample(state, layout)
+                                        if state is not None and not session_reason else (None, None))
         pause_reason = session_reason or rule_reason
         paused_at = time.monotonic() if pause_reason else None
         if not pause_reason and not KERNEL.SetEvent(active):
@@ -713,26 +714,34 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
         failed = set()
         tile_indices = [[] for _ in monitors]
         visibility = DesktopVisibility(USER, WINDOW_ENUM) if pause_when_covered else None
-        covered = set()
+        paused_monitors = {}
 
         def set_visibility(handle, obscured):
             update = KERNEL.ResetEvent if obscured else KERNEL.SetEvent
             if not update(handle):
                 raise ct.WinError(ct.get_last_error())
 
-        def refresh_coverage():
-            nonlocal covered
-            current = visibility.covered(monitors, {layout.shell, parent, icons, power.hwnd})
-            for monitor_index in sorted(current ^ covered):
+        def refresh_monitor_pauses():
+            nonlocal paused_monitors
+            current = {}
+            if visibility is not None:
+                current = dict.fromkeys(visibility.covered(monitors, {layout.shell, parent, icons, power.hwnd}),
+                                        "covered")
+            if focused_monitor is not None:
+                current.setdefault(focused_monitor, "foreground window")
+            for monitor_index in sorted(current.keys() ^ paused_monitors.keys()):
                 obscured = monitor_index in current
                 for index in tile_indices[monitor_index]:
                     set_visibility(tile_events[index], obscured)
-                state = "paused: covered" if obscured else "resumed: uncovered"
-                print(f"[wallpaper] monitor={monitor_index + 1} {state}", flush=True)
-            covered = current
+                change = (f"paused: {current[monitor_index]}" if obscured else
+                          "resumed: uncovered" if paused_monitors[monitor_index] == "covered"
+                          else "resumed: desktop visible")
+                print(f"[wallpaper] monitor={monitor_index + 1} {change}", flush=True)
+            paused_monitors = current
 
-        if visibility is not None and not pause_reason:
-            refresh_coverage()
+        track_monitors = visibility is not None or rules.desktop_only
+        if track_monitors and not pause_reason:
+            refresh_monitor_pauses()
 
         def launch(system, rom, monitor_index):
             nonlocal pending_worker
@@ -741,7 +750,7 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
             gate = spec_path.with_suffix(".start")
             x, y, _, _ = child_rects[monitor_index]
             visibility_event = f"{playback_event}_Tile{index + 1}"
-            tile_event = KERNEL.CreateEventW(None, True, monitor_index not in covered, visibility_event)
+            tile_event = KERNEL.CreateEventW(None, True, monitor_index not in paused_monitors, visibility_event)
             if not tile_event:
                 raise ct.WinError(ct.get_last_error())
             tile_events.append(tile_event)
@@ -794,10 +803,10 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     return REBUILD_DESKTOP
                 next_monitor_check = now + DESKTOP_POLL_SECONDS
             if state is not None and not session_reason and (check_monitors or previous_session_reason):
-                rule_reason = rules.reason(state, layout)
+                rule_reason, focused_monitor = rules.sample(state, layout)
             reason = session_reason or rule_reason
-            if visibility is not None and not reason and (check_monitors or pause_reason):
-                refresh_coverage()
+            if track_monitors and not reason and (check_monitors or pause_reason):
+                refresh_monitor_pauses()
             if reason != pause_reason:
                 update = KERNEL.ResetEvent if reason else KERNEL.SetEvent
                 if not update(active):
@@ -898,7 +907,7 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                         if len(donor) > 1:
                             moved = donor.pop()
                             indices.append(moved)
-                            set_visibility(tile_events[moved], monitor_index in covered)
+                            set_visibility(tile_events[moved], monitor_index in paused_monitors)
                         elif len(workers) < MAX_TILES:
                             system, rom = game_by_tile[living[0]]
                             launch(system, rom, monitor_index)

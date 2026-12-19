@@ -115,7 +115,7 @@ class SettingsDialog:
                       _tr('モニターの解像度とゲームの縦横比を起動時に取得します。縦の最大行数は4です。')),
                      pages[1],
                      (_tr('再生条件'), WALLPAPER_PLAYBACK,
-                      _tr('各条件を個別に選べます。条件を満たすと全モニターを一時停止します。\n指定アプリには notepad.exe のようにEXE名を入力します。')))
+                      _tr('デスクトップ表示時のみ再生する設定は、前面ウィンドウがあるモニターだけを一時停止します。\n指定アプリ・バッテリー・リモートデスクトップの条件は全モニターに適用します。')))
         for label, fields, note in pages:
             page = self.scroll_page(notebook, label)
             ttk.Label(page, text=note, wraplength=700, foreground='#555555').grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 12))

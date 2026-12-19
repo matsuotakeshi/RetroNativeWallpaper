@@ -1,4 +1,5 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 from settings_store import updated_config
@@ -12,35 +13,55 @@ class WallpaperPauseTests(unittest.TestCase):
         self.state.in_remote_session.return_value = True
         self.state.is_desktop.return_value = False
         self.state.process_name.return_value = "NotePad.EXE"
-        self.layout = object()
+        self.layout = SimpleNamespace(monitors=((0, 0, 1920, 1080), (1920, 0, 4480, 1080)))
 
     def test_legacy_profile_has_no_additional_pause_rules(self):
         config = {"wallpaper_pause_when_covered": True}
-        self.assertIsNone(PlaybackRules.from_config(config).reason(self.state, self.layout))
+        self.assertEqual(PlaybackRules.from_config(config).sample(self.state, self.layout), (None, None))
         self.assertEqual(self.state.mock_calls, [])
 
     def test_each_session_rule_is_independently_enabled(self):
         for field, expected, probe in (
             ("wallpaper_pause_on_battery", "battery power", "on_battery"),
             ("wallpaper_pause_on_remote_desktop", "remote desktop", "in_remote_session"),
-            ("wallpaper_desktop_only", "desktop not in foreground", "is_desktop"),
         ):
             with self.subTest(field=field):
                 rules = PlaybackRules.from_config({field: True})
-                self.assertEqual(rules.reason(self.state, self.layout), expected)
-                getattr(self.state, probe).return_value = False if probe != "is_desktop" else True
-                self.assertIsNone(rules.reason(self.state, self.layout))
+                self.assertEqual(rules.sample(self.state, self.layout), (expected, None))
+                getattr(self.state, probe).return_value = False
+                self.assertEqual(rules.sample(self.state, self.layout), (None, None))
+
+    def test_desktop_only_follows_the_foreground_window_between_monitors(self):
+        rules = PlaybackRules.from_config({"wallpaper_desktop_only": True})
+        for index, monitor in enumerate(self.layout.monitors):
+            self.state.monitor_rect.return_value = monitor
+            self.assertEqual(rules.sample(self.state, self.layout), (None, index))
+        self.state.monitor_rect.return_value = (-1920, 0, 0, 1080)
+        self.assertEqual(rules.sample(self.state, self.layout), (None, None))
+        self.state.is_desktop.return_value = True
+        self.state.monitor_rect.reset_mock()
+        self.assertEqual(rules.sample(self.state, self.layout), (None, None))
+        self.state.monitor_rect.assert_not_called()
+
+    def test_listed_app_still_pauses_all_monitors_with_desktop_only_enabled(self):
+        rules = PlaybackRules.from_config({
+            "wallpaper_desktop_only": True,
+            "wallpaper_foreground_apps": ["notepad.exe"],
+            "wallpaper_pause_on_foreground_apps": True,
+        })
+        self.assertEqual(rules.sample(self.state, self.layout), ("foreground application: NotePad.EXE", None))
+        self.state.monitor_rect.assert_not_called()
 
     def test_app_matching_is_exact_case_insensitive_and_requires_enablement(self):
         config = {"wallpaper_foreground_apps": ["notepad.exe"]}
-        self.assertIsNone(PlaybackRules.from_config(config).reason(self.state, self.layout))
+        self.assertEqual(PlaybackRules.from_config(config).sample(self.state, self.layout), (None, None))
         config["wallpaper_pause_on_foreground_apps"] = True
         rules = PlaybackRules.from_config(config)
-        self.assertEqual(rules.reason(self.state, self.layout), "foreground application: NotePad.EXE")
+        self.assertEqual(rules.sample(self.state, self.layout), ("foreground application: NotePad.EXE", None))
         self.state.process_name.return_value = "my-notepad.exe"
-        self.assertIsNone(rules.reason(self.state, self.layout))
+        self.assertEqual(rules.sample(self.state, self.layout), (None, None))
         self.state.process_name.return_value = None
-        self.assertIsNone(rules.reason(self.state, self.layout))
+        self.assertEqual(rules.sample(self.state, self.layout), (None, None))
 
     def test_setting_saves_line_separated_exe_names_as_json_list(self):
         field = ("wallpaper_foreground_apps",)

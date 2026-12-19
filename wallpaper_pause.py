@@ -1,4 +1,4 @@
-"""Optional session-wide rules for pausing wallpaper workers."""
+"""Optional playback rules based on the foreground application and Windows session."""
 
 import ctypes as ct
 from ctypes import wintypes as wt
@@ -9,6 +9,7 @@ from settings_store import (
     WALLPAPER_DESKTOP_ONLY, WALLPAPER_FOREGROUND_APPS, WALLPAPER_PAUSE_APPS,
     WALLPAPER_PAUSE_BATTERY, WALLPAPER_PAUSE_REMOTE, get_value,
 )
+from wallpaper_visibility import MonitorInfo, dimensions
 
 
 @dataclass(frozen=True)
@@ -26,21 +27,24 @@ class PlaybackRules:
                 WALLPAPER_PAUSE_APPS, WALLPAPER_FOREGROUND_APPS))
         return cls(desktop, battery, remote, frozenset(name.casefold() for name in names if use_apps))
 
-    def reason(self, state, layout):
+    def sample(self, state, layout):
+        """Return the session-wide reason and the focused wallpaper monitor index."""
         if self.battery and state.on_battery():
-            return "battery power"
+            return "battery power", None
         if self.remote and state.in_remote_session():
-            return "remote desktop"
+            return "remote desktop", None
         if self.desktop_only or self.apps:
             foreground = state.foreground()
-            desktop = state.is_desktop(foreground, layout)
-            if self.desktop_only and not desktop:
-                return "desktop not in foreground"
-            if not desktop and self.apps:
-                name = state.process_name(foreground)
-                if name is not None and name.casefold() in self.apps:
-                    return f"foreground application: {name}"
-        return None
+            if foreground and not state.is_desktop(foreground, layout):
+                if self.apps:
+                    name = state.process_name(foreground)
+                    if name is not None and name.casefold() in self.apps:
+                        return f"foreground application: {name}", None
+                if self.desktop_only:
+                    monitor = state.monitor_rect(foreground)
+                    if monitor in layout.monitors:
+                        return None, layout.monitors.index(monitor)
+        return None, None
 
 
 class PowerStatus(ct.Structure):
@@ -59,6 +63,8 @@ class WindowsPlaybackState:
             (user, "GetSystemMetrics", ct.c_int, [ct.c_int]),
             (user, "IsIconic", wt.BOOL, [wt.HWND]),
             (user, "IsWindowVisible", wt.BOOL, [wt.HWND]),
+            (user, "MonitorFromWindow", wt.HANDLE, [wt.HWND, wt.DWORD]),
+            (user, "GetMonitorInfoW", wt.BOOL, [wt.HANDLE, ct.POINTER(MonitorInfo)]),
             (kernel, "GetSystemPowerStatus", wt.BOOL, [ct.POINTER(PowerStatus)]),
             (kernel, "OpenProcess", wt.HANDLE, [wt.DWORD, wt.BOOL, wt.DWORD]),
             (kernel, "QueryFullProcessImageNameW", wt.BOOL,
@@ -118,4 +124,11 @@ class WindowsPlaybackState:
                 return PureWindowsPath(path.value).name
         finally:
             self.kernel.CloseHandle(handle)
+        return None
+
+    def monitor_rect(self, hwnd):
+        handle = self.user.MonitorFromWindow(hwnd, 0)  # MONITOR_DEFAULTTONULL
+        info = MonitorInfo(size=ct.sizeof(MonitorInfo))
+        if handle and self.user.GetMonitorInfoW(handle, ct.byref(info)):
+            return dimensions(info.monitor)
         return None

@@ -82,7 +82,7 @@ ENGLISH = {
     "バッテリー駆動中は一時停止する": "Pause while on battery power",
     "リモートデスクトップ接続中は一時停止する": "Pause during a Remote Desktop session",
     "停止対象のEXE名（1行に1つ）": "Executable names to pause for (one per line)",
-    "各条件を個別に選べます。条件を満たすと全モニターを一時停止します。\n指定アプリには notepad.exe のようにEXE名を入力します。": "Choose each rule separately. A matching rule pauses all monitors.\nEnter executable names such as notepad.exe for listed applications.",
+    "デスクトップ表示時のみ再生する設定は、前面ウィンドウがあるモニターだけを一時停止します。\n指定アプリ・バッテリー・リモートデスクトップの条件は全モニターに適用します。": "The desktop-only rule pauses the monitor with the foreground window.\nThe listed app, battery, and Remote Desktop rules apply to all monitors.",
     "パスを含まないEXEファイル名を1行に1つ": "one executable name per line, without a directory",
     "設定を開く…": "Open Settings…",
     "設定を再読み込み": "Reload Settings",
