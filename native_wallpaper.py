@@ -1,11 +1,13 @@
 """Run silent libretro games behind the icons on connected desktop monitors."""
 
 import argparse
+from contextlib import contextmanager
 import ctypes as ct
 from ctypes import wintypes as wt
 from itertools import zip_longest
 import json
 import math
+import os
 from pathlib import Path
 import signal
 import subprocess
@@ -14,23 +16,29 @@ import threading
 import time
 
 from desktop_launch import _object_name
+from diagnostic_io import _DiagnosticStream
 from independent_slots import run_slot
+from launch_options import load_config
 from process_cleanup import close_job
 from rom_catalog import scan_roms
 from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grids
-from system_config import read_system_config
 from tile_layout import Geometry, MAX_TILES, resize_tile
+from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
 from worker_workspace import WorkerWorkspace
 
 
 def load_saver():
-    # The standalone CLI keeps its console even when saver logging is disabled.
-    stdout, stderr = sys.stdout, sys.stderr
+    key = "RNS_EMBEDDED_RUNTIME"
+    previous = os.environ.get(key)
+    os.environ[key] = "wallpaper"
     try:
         import native_saver
         return native_saver
     finally:
-        sys.stdout, sys.stderr = stdout, stderr
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
 
 
 saver = load_saver()
@@ -94,11 +102,12 @@ def require_default_input_desktop():
         USER.CloseDesktop(desktop)
 
 
-def desktop_monitors():
+def desktop_monitors(multi_monitor=True):
     # The primary monitor contains the virtual desktop origin; other monitors
     # can start at negative coordinates. Keep that monitor first for ROM order.
-    return sorted(set(saver.get_monitor_rects()),
-                  key=lambda r: (not (r[0] <= 0 < r[2] and r[1] <= 0 < r[3]), r))
+    monitors = sorted(set(saver.get_monitor_rects()),
+                      key=lambda r: (not (r[0] <= 0 < r[2] and r[1] <= 0 < r[3]), r))
+    return monitors if multi_monitor else monitors[:1]
 
 
 def window_pid(hwnd):
@@ -222,7 +231,8 @@ def worker(spec_path):
                                geometry=geometry, aspect_path=spec_path.with_suffix(".aspect"), **kwargs)
 
     try:
-        run_slot(saver, spec_path, window_factory=create_window)
+        with wallpaper_logging(spec.get("log")):
+            run_slot(saver, spec_path, window_factory=create_window)
     finally:
         geometry.close()
 
@@ -247,12 +257,12 @@ def wallpaper_title_key(system, rom):
     return system["id"], title.casefold()
 
 
-def wallpaper_fill_candidates(games, limit):
+def wallpaper_fill_candidates(games, limit, scanned):
     systems = {system["_config_path"]: system for system, _ in games if system.get("rom_dir")}
     seen = {wallpaper_title_key(system, rom) for system, rom in games}
     used_paths = {rom for _, rom in games}
-    catalogs = [sorted(scan_roms(system), key=lambda path: str(path).casefold())
-                for system in systems.values()]
+    catalogs = [scanned[key] if key in scanned else sorted(
+        scan_roms(system), key=lambda path: str(path).casefold()) for key, system in systems.items()]
     extras = []
     for group in zip_longest(*catalogs):
         for system, rom in zip(systems.values(), group):
@@ -269,15 +279,40 @@ def wallpaper_fill_candidates(games, limit):
     return extras
 
 
-def run_wallpaper(games, seconds):
+@contextmanager
+def wallpaper_logging(path):
+    if not path:
+        yield
+        return
+    with Path(path).open("a", encoding="utf-8", buffering=1) as log:
+        stdout, stderr = sys.stdout, sys.stderr
+        sys.stdout = _DiagnosticStream(stdout, log, "OUT")
+        sys.stderr = _DiagnosticStream(stderr, log, "ERR")
+        try:
+            yield
+        finally:
+            sys.stdout, sys.stderr = stdout, stderr
+
+
+def run_wallpaper(games, seconds, profile, config, scanned, log_path):
+    from settings_store import FIELDS
     require_default_input_desktop()
     USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
     parent, icons = desktop_layer()
-    monitors = desktop_monitors()
+    multi_monitor = bool(config.get("multi_monitor", True))
+    monitors = desktop_monitors(multi_monitor)
     if not 1 <= len(monitors) <= MAX_TILES:
         raise RuntimeError(f"The wallpaper requires between 1 and {MAX_TILES} active monitors.")
     child_rects = [monitor_child_rect(parent, monitor) for monitor in monitors]
     sizes = [(width, height) for _, _, width, height in child_rects]
+    fps = FIELDS[("independent_max_fps",)].parse(config.get("independent_max_fps", 30))
+    rows = FIELDS[("tile_rows",)].parse(config.get("tile_rows", 0)) or 4
+    cap = FIELDS[("max_slots_per_monitor",)].parse(config.get("max_slots_per_monitor", MAX_TILES))
+    grid_settings = {"max_rows": min(rows, 4), "per_monitor": cap}
+    if scanned:
+        games = games[:cap * len(monitors)]
+    elif len(games) > cap * len(monitors):
+        raise ValueError("The requested ROM count exceeds max_slots_per_monitor across these displays.")
     job = saver._create_worker_job_object()
     if not job:
         raise RuntimeError("Could not create the wallpaper worker Job.")
@@ -297,8 +332,11 @@ def run_wallpaper(games, seconds):
     try:
         workspace = WorkerWorkspace()
         geometry = Geometry()
-        cfg = {"cycle_enabled": False, "fade_enabled": False,
-               "overlay": {"enabled": False}, "independent_max_fps": 30}
+        cfg = dict(config, cycle_enabled=False, fade_enabled=False, independent_max_fps=fps,
+                   save_dir=str(profile / "save"), overlay={"enabled": False, **config.get("overlay", {})})
+        for key in ("system_dir", "assets_dir"):
+            if cfg.get(key):
+                cfg[key] = str((profile / cfg[key]).resolve())
         aspect_paths = []
         tile_indices = [[] for _ in monitors]
 
@@ -310,7 +348,7 @@ def run_wallpaper(games, seconds):
             x, y, _, _ = child_rects[monitor_index]
             spec = dict(system=system, rom=str(rom), index=index, cfg=cfg, parent=parent,
                         insert_after=icons, rect=(x, y, 1, 1),
-                        wallpaper_geometry=geometry.tag,
+                        wallpaper_geometry=geometry.tag, title=rom.stem, log=log_path,
                         duration=0, gate=str(gate), hide_cursor=False, content_dir=str(workspace.path))
             spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
             command = [sys.executable, "-u", str(Path(__file__).resolve()), "--worker", str(spec_path)]
@@ -347,7 +385,7 @@ def run_wallpaper(games, seconds):
                 break
             now = time.monotonic()
             if now >= next_monitor_check:
-                if desktop_monitors() != monitors:
+                if desktop_monitors(multi_monitor) != monitors:
                     print("[wallpaper] monitor configuration changed; stopping", flush=True)
                     break
                 next_monitor_check = now + 0.5
@@ -359,10 +397,10 @@ def run_wallpaper(games, seconds):
                 aspects = [float(path.read_text(encoding="ascii")) for path in aspect_paths]
                 if grids is None:
                     seed_aspects = [[aspects[index] for index in indices] for indices in tile_indices]
-                    grids = wallpaper_grids(sizes, seed_aspects, MAX_TILES)
+                    grids = wallpaper_grids(sizes, seed_aspects, MAX_TILES, **grid_settings)
                     wanted = sum(columns * rows for columns, rows in grids)
                     if wanted > len(games):
-                        extras = wallpaper_fill_candidates(games, wanted - len(games))
+                        extras = wallpaper_fill_candidates(games, wanted - len(games), scanned)
                         available = len(games) + len(extras)
                         if available < len(monitors):
                             # With fewer titles than displays, reuse titles only
@@ -370,7 +408,7 @@ def run_wallpaper(games, seconds):
                             extras.extend([games[0]] * (len(monitors) - available))
                             available = len(monitors)
                         if available < wanted:
-                            grids = wallpaper_grids(sizes, seed_aspects, available)
+                            grids = wallpaper_grids(sizes, seed_aspects, available, **grid_settings)
                         candidates = iter(extras)
                         for monitor_index, (columns, rows) in enumerate(grids):
                             missing = columns * rows - len(tile_indices[monitor_index])
@@ -412,34 +450,28 @@ def main():
         worker(Path(sys.argv[2]))
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--system-config", required=True, type=Path, action="append",
+    parser.add_argument("--profile", type=Path, default=default_profile(),
+                        help="Wallpaper settings folder")
+    parser.add_argument("--system-config", default=[], type=Path, action="append",
                         help="One shared system JSON or one per ROM in the same order")
-    parser.add_argument("--rom", required=True, type=Path, action="append",
+    parser.add_argument("--rom", default=[], type=Path, action="append",
                         help="Specify games to keep in the layout; empty cells use the same systems")
     parser.add_argument("--seconds", type=float, help="Stop automatically after this many seconds")
     args = parser.parse_args()
     if args.seconds is not None and (not math.isfinite(args.seconds) or args.seconds <= 0):
         parser.error("--seconds must be a finite positive number")
-    if len(args.rom) > MAX_TILES:
-        parser.error(f"Specify at most {MAX_TILES} different ROMs.")
-    if len(args.system_config) not in (1, len(args.rom)):
-        parser.error("Specify one shared system config or one per ROM.")
-    roms = [rom.resolve() for rom in args.rom]
-    if len(set(roms)) != len(roms):
-        parser.error("Each tile must use a different ROM.")
-    systems = []
-    for path in args.system_config:
-        system = read_system_config(path.resolve())
-        if system.get("render_backend", "software") != "software":
-            parser.error(f"A software-rendered core is required: {path}")
-        system["isolated_save_dir"] = True
-        systems.append(system)
-    for rom in roms:
-        if not rom.is_file():
-            parser.error(f"ROM not found: {rom}")
-    if len(systems) == 1:
-        systems *= len(roms)
-    run_wallpaper(list(zip(systems, roms)), args.seconds)
+    profile = args.profile.resolve()
+    config = load_config(initialize_profile(profile))
+    from ui_text import configure
+    configure(config)
+    log_path = None
+    if config.get("log_output_enabled") is True:
+        logs = profile_path(profile, "logs")
+        logs.mkdir(exist_ok=True)
+        log_path = str(logs / f"wallpaper-{os.getpid()}-{time.time_ns()}.log")
+    with wallpaper_logging(log_path):
+        games, scanned = configured_games(profile, config, args.system_config, args.rom, MAX_TILES)
+        run_wallpaper(games, args.seconds, profile, config, scanned, log_path)
 
 
 if __name__ == "__main__":

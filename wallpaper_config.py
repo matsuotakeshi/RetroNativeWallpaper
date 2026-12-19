@@ -1,0 +1,118 @@
+"""Savers and wallpaper share a JSON schema, while wallpaper owns its profile."""
+
+import json
+import os
+from pathlib import Path
+
+from launch_options import load_config
+from rom_catalog import scan_roms
+from system_config import load_system_configs, read_system_config
+
+
+ASSETS = Path(__file__).resolve().parent
+
+
+def default_profile():
+    return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "RetroNativeWallpaper"
+
+
+def profile_path(root, value):
+    path = (root / value).resolve()
+    if not path.is_relative_to(root.resolve()):
+        raise ValueError(f"Editable wallpaper settings must stay inside {root}: {value}")
+    return path
+
+
+def write_new_json(path, data):
+    payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    try:
+        with path.open("x", encoding="utf-8") as output:
+            output.write(payload)
+    except FileExistsError:
+        pass
+
+
+def initialize_profile(root, import_from=None):
+    root = root.resolve()
+    if any((root / filename).exists() for filename in (
+            "native_saver.py", "RetroNativeSaver.scr", "RetroNativeSaver.exe")):
+        raise ValueError("Use a wallpaper profile outside the RetroNativeSaver installation.")
+    config_path = profile_path(root, "config.json")
+    if config_path.is_file():
+        if import_from:
+            raise ValueError(f"The wallpaper profile already exists: {config_path}")
+        return config_path
+    source = Path(import_from).resolve() if import_from else ASSETS / "config.example.json"
+    config = load_config(source)
+    source_systems = source.parent / config.get("systems_dir", "systems") if import_from else ASSETS / "systems.example"
+    if not source_systems.is_dir():
+        raise ValueError(f"System settings directory not found: {source_systems}")
+    destination = profile_path(root, "systems")
+    destination.mkdir(parents=True, exist_ok=True)
+    for path in sorted(source_systems.glob("*.json")):
+        data = load_config(path)
+        if import_from:
+            for key in ("rom_dir", "core", "system_dir", "assets_dir"):
+                if data.get(key):
+                    data[key] = str((source.parent / data[key]).resolve())
+        write_new_json(profile_path(root, destination / path.name), data)
+    if import_from:
+        for key in ("system_dir", "assets_dir"):
+            if config.get(key):
+                config[key] = str((source.parent / config[key]).resolve())
+    else:
+        config.update(overlay={**config.get("overlay", {}), "enabled": False},
+                      max_slots_per_monitor=64)
+    config.update(systems_dir="systems", save_dir="save", cycle_enabled=False, fade_enabled=False)
+    write_new_json(config_path, config)
+    return config_path
+
+
+def systems_directory(root, config):
+    return profile_path(root, config.get("systems_dir", "systems"))
+
+
+def prepare_system(system, base):
+    system = dict(system, isolated_save_dir=True)
+    for key in ("rom_dir", "core", "system_dir", "assets_dir"):
+        if system.get(key):
+            system[key] = str((base / system[key]).resolve())
+    return system
+
+
+def configured_games(root, config, explicit_systems, explicit_roms, limit):
+    """Return the seed games and any scanned catalogs for wallpaper auto-fill."""
+    if explicit_systems or explicit_roms:
+        if not explicit_systems or not explicit_roms or len(explicit_systems) not in (1, len(explicit_roms)):
+            raise ValueError("Specify --rom together with one --system-config or one per ROM.")
+        systems = [prepare_system(read_system_config(path.resolve()), path.resolve().parent.parent)
+                   for path in explicit_systems]
+        if len(systems) == 1:
+            systems *= len(explicit_roms)
+        roms = [rom.resolve() for rom in explicit_roms]
+        if len(set(roms)) != len(roms) or len(roms) > limit:
+            raise ValueError(f"Specify at most {limit} distinct ROMs.")
+        for system, rom in zip(systems, roms, strict=True):
+            if system.get("render_backend", "software") != "software":
+                raise ValueError(f"A software-rendered core is required: {system['_config_path']}")
+            if not rom.is_file():
+                raise ValueError(f"ROM not found: {rom}")
+        return list(zip(systems, roms, strict=True)), {}
+
+    games = []
+    catalogs = {}
+    for system in load_system_configs(systems_directory(root, config)):
+        if not system.get("enabled", True) or system.get("render_backend", "software") != "software":
+            continue
+        system = prepare_system(system, root)
+        if not system.get("rom_dir") or not system.get("core"):
+            continue
+        paths = sorted(scan_roms(system), key=lambda path: str(path).casefold())
+        if paths:
+            catalogs[system["_config_path"]] = paths
+            games.append((system, paths[0].resolve()))
+            if len(games) == limit:
+                break
+    if not games:
+        raise ValueError(f"No enabled software-rendered system with ROMs. Open the wallpaper settings: {root}")
+    return games, catalogs

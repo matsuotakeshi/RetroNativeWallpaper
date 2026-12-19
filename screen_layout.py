@@ -90,9 +90,9 @@ def build_windowed_slots(width: int, height: int, count: int, gap_pixels=0):
     return rects
 
 
-def _wallpaper_grid_options(width, height, aspect, minimum, maximum):
+def _wallpaper_grid_options(width, height, aspect, minimum, maximum, max_rows):
     choices = {}
-    for rows in range(1, min(4, height, maximum) + 1):
+    for rows in range(1, min(max_rows, height, maximum) + 1):
         for columns in range((minimum + rows - 1) // rows, min(width, maximum // rows) + 1):
             count = columns * rows
             cell_aspect = width * rows / (height * columns)
@@ -103,13 +103,13 @@ def _wallpaper_grid_options(width, height, aspect, minimum, maximum):
     return choices
 
 
-def wallpaper_grids(sizes, aspect_groups, maximum):
+def wallpaper_grids(sizes, aspect_groups, maximum, *, max_rows=4, per_monitor=64):
     """Minimize cropping across display grids within one shared tile budget."""
     typical = median(aspect for group in aspect_groups for aspect in group)
     best_by_total = {0: (0, ())}
     for (width, height), group in zip(sizes, aspect_groups, strict=True):
         options = _wallpaper_grid_options(width, height, median(group) if group else typical,
-                                          max(1, len(group)), maximum)
+                                          max(1, len(group)), min(maximum, per_monitor), max_rows)
         next_by_total = {}
         for count, (loss, grids) in best_by_total.items():
             for extra, (extra_loss, grid) in options.items():

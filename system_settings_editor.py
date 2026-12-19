@@ -4,6 +4,12 @@ from pathlib import Path
 
 from system_settings import load_drafts, default_value, display_value
 
+WALLPAPER_SYSTEM_FIELDS = {
+    'name', 'enabled', 'core', 'rom_dir', 'system_dir', 'assets_dir', 'render_backend',
+    'extensions', 'content_extensions', 'recursive', 'archive_mode', 'validate_archive_contents',
+    'exclude_name_contains', 'disk_boot_mode', 'startup_start_twice', 'mame_machine', 'mame_bios_dir',
+    'provide_log_interface', 'provide_perf_interface',
+}
 
 def browse_path(parent, variable, kind, app_dir):
     from tkinter import filedialog
@@ -24,10 +30,11 @@ def browse_path(parent, variable, kind, app_dir):
 
 
 class SystemSettingsEditor:
-    def __init__(self, notebook, app_dir, common, scroll_page):
+    def __init__(self, notebook, app_dir, common, scroll_page, *, wallpaper=False):
         import tkinter as tk
         from tkinter import ttk
         self.app_dir = Path(app_dir)
+        self.wallpaper = wallpaper
         self.directory, self.entries = load_drafts(app_dir, common)
         self.current = None
         self.variables, self.inherited, self.texts = {}, {}, {}
@@ -101,6 +108,10 @@ class SystemSettingsEditor:
             'ROM・起動': _tr('ROM検索条件を変更した後は、保存してから「ROM一覧を更新」を実行してください。拡張子が空の場合は全拡張子が対象です。'),
             '詳細': _tr('コア固有の互換性設定です。必要な項目だけ変更してください。ログ用インターフェースとログの保存設定は別の項目です。'),
         }
+        if self.wallpaper:
+            notes['基本'] = _tr('壁紙は一時セーブ領域を使います。機種IDは維持されます。')
+            notes['表示・負荷'] = _tr('壁紙の配置と上限FPSは「全般」の設定を使います。')
+            notes['ROM・起動'] = _tr('壁紙の次回起動時にROMフォルダーを読み込みます。')
         rows = {}
         for section, page in self.pages.items():
             page.columnconfigure(1, weight=1)
@@ -111,6 +122,8 @@ class SystemSettingsEditor:
                        command=self.edit_start_games).grid(row=rows['ROM・起動'], column=0, columnspan=2, sticky='w', pady=(0, 10))
             rows['ROM・起動'] += 1
         for field in draft.fields:
+            if self.wallpaper and field.path[0] not in WALLPAPER_SYSTEM_FIELDS:
+                continue
             page, row = self.pages[field.section], rows[field.section]
             rows[field.section] += 1
             raw = draft.values[field.path]

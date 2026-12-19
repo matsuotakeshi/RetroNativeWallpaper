@@ -1,5 +1,6 @@
 """Screensaver configuration UI; existing runtime JSON remains the source of truth."""
 from ui_text import tr as _tr
+from dataclasses import replace
 import os
 from pathlib import Path
 import subprocess
@@ -14,6 +15,14 @@ SYSTEM_NAMES = {
     'gb': 'GB', 'gbc': 'GBC', 'gba': 'GBA', 'fds': 'FDS', 'nes': 'NES',
     'snes': 'SNES', 'fbneo': 'FinalBurn Neo', 'msx': 'MSX', 'x1': 'X1',
     'x68000': 'X68000', 'pc88': 'PC-8801', 'pc98': 'PC-9801', 'neocd': 'Neo Geo CD',
+}
+WALLPAPER_FIELDS = {
+    "ui_language": None,
+    "multi_monitor": None,
+    "tile_rows": "縦の最大行数（0: 自動、上限4）",
+    "max_slots_per_monitor": "モニターごとの最大枠数",
+    "independent_max_fps": "映像の上限 FPS",
+    "log_output_enabled": None,
 }
 
 
@@ -61,7 +70,7 @@ def management_command(app_dir, config_path, action):
 
 
 class SettingsDialog:
-    def __init__(self, root, app_dir, document):
+    def __init__(self, root, app_dir, document, *, wallpaper=False):
         import tkinter as tk
         from tkinter import ttk
         from app_version import APP_VERSION
@@ -72,7 +81,9 @@ class SettingsDialog:
         self.member_variables = []
         self.processes = {}
         self.catalog_needs_update = False
-        root.title(_tr('RetroNativeSaver {v0} — 設定', v0=APP_VERSION))
+        self.wallpaper = wallpaper
+        root.title(_tr('RetroNativeWallpaper — 設定') if wallpaper
+                   else _tr('RetroNativeSaver {v0} — 設定', v0=APP_VERSION))
         root.geometry('880x760')
         root.minsize(800, 620)
         root.protocol('WM_DELETE_WINDOW', self.cancel)
@@ -81,17 +92,26 @@ class SettingsDialog:
             style.theme_use('vista')
         outer = ttk.Frame(root, padding=14)
         outer.pack(fill='both', expand=True)
-        ttk.Label(outer, text=_tr('設定は次回のスクリーンセーバー起動から反映されます。')).pack(anchor='w')
+        ttk.Label(outer, text=_tr('設定は次回の壁紙起動から反映されます。') if wallpaper
+                  else _tr('設定は次回のスクリーンセーバー起動から反映されます。')).pack(anchor='w')
         ttk.Label(outer, text=str(document.path), wraplength=760, foreground='#555555').pack(anchor='w', pady=(3, 10))
         notebook = ttk.Notebook(outer)
         notebook.pack(fill='both', expand=True)
         self.notebook = notebook
         values = display_values(document.data)
-        for label, fields, note in (
+        pages = (
             (_tr('全般'), GENERAL, _tr('表示時間は機種別設定が優先されます。ランダム幅・上限 FPS は非同期表示に適用されます。\nRetroArchのEXEはEnterでゲームを開くときに使用します。空欄では従来どおり自動検出します。\nログは初期状態でオフです。オンにすると通常の監視・エラーログを保存します。')),
             (_tr('タイトル表示'), TITLE, _tr('1行スクロール時は機種名とタイトルを同じ文字サイズで表示します。色は #RRGGBB で指定します。')),
             (_tr('グループ表示'), GROUP, _tr('非同期表示を有効にした全画面起動で抽選します。割合は 50:50 や 15:85 のように指定できます。\n上限 FPS は全般の上限との小さい方です。枠数・負荷上限・グループ構成は既存設定を維持します。')),
-        ):
+        )
+        if wallpaper:
+            general = tuple(replace(field, label=WALLPAPER_FIELDS[field.path[0]] or field.label)
+                            for field in GENERAL if field.path[0] in WALLPAPER_FIELDS)
+            values[('overlay', 'enabled')] = document.data.get('overlay', {}).get('enabled', False)
+            pages = ((_tr('全般'), general,
+                      _tr('モニターの解像度とゲームの縦横比を起動時に取得します。縦の最大行数は4です。')),
+                     pages[1])
+        for label, fields, note in pages:
             page = self.scroll_page(notebook, label)
             ttk.Label(page, text=note, wraplength=700, foreground='#555555').grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, 12))
             for row, field in enumerate(fields, 1):
@@ -144,16 +164,18 @@ class SettingsDialog:
                         ttk.Checkbutton(group, text=SYSTEM_NAMES.get(sid, sid), variable=var).grid(row=col // 4, column=col % 4, sticky='w', padx=(0, 10), pady=3)
                         self.member_variables.append((sid, var, var.get()))
         from system_settings_editor import SystemSettingsEditor
-        self.system_editor = SystemSettingsEditor(notebook, self.app_dir, document.data, self.scroll_page)
+        self.system_editor = SystemSettingsEditor(notebook, self.app_dir, document.data, self.scroll_page,
+                                                  wallpaper=wallpaper)
         ttk.Label(outer, text=_tr('言語の変更は「適用／OK」で保存後、画面を開き直すと反映されます。'), wraplength=820).pack(anchor='w', pady=(6, 0))
-        management = ttk.LabelFrame(outer, text=_tr('管理画面・一覧更新'), padding=10)
-        management.pack(fill='x', pady=(12, 8))
         self.management_buttons = {}
-        for action, label in (('favorites', _tr('お気に入り・キー入力…')), ('rom_lists', _tr('ブラック／ホワイトリスト…')), ('catalog', _tr('ROM一覧を更新'))):
-            button = ttk.Button(management, text=label, command=lambda a=action: self.launch_management(a))
-            button.pack(side='left', padx=(0, 8))
-            self.management_buttons[action] = button
-        ttk.Label(outer, text=_tr('管理画面は保存済みの設定を使います。管理画面側で保存した変更はキャンセルでは戻りません。'), wraplength=760).pack(anchor='w')
+        if not wallpaper:
+            management = ttk.LabelFrame(outer, text=_tr('管理画面・一覧更新'), padding=10)
+            management.pack(fill='x', pady=(12, 8))
+            for action, label in (('favorites', _tr('お気に入り・キー入力…')), ('rom_lists', _tr('ブラック／ホワイトリスト…')), ('catalog', _tr('ROM一覧を更新'))):
+                button = ttk.Button(management, text=label, command=lambda a=action: self.launch_management(a))
+                button.pack(side='left', padx=(0, 8))
+                self.management_buttons[action] = button
+            ttk.Label(outer, text=_tr('管理画面は保存済みの設定を使います。管理画面側で保存した変更はキャンセルでは戻りません。'), wraplength=760).pack(anchor='w')
         self.status = tk.StringVar(root, value=_tr('変更した項目だけ保存します。保存時には元のJSONをバックアップします。'))
         ttk.Label(outer, textvariable=self.status, wraplength=760, foreground='#555555').pack(anchor='w', pady=8)
         buttons = ttk.Frame(outer)
@@ -216,6 +238,9 @@ class SettingsDialog:
         saved = []
         try:
             changes = self.changes()
+            if self.wallpaper and ('tile_rows',) in changes:
+                field = next(field for field in GENERAL if field.path == ('tile_rows',))
+                replace(field, label=WALLPAPER_FIELDS["tile_rows"], maximum=4).parse(changes[('tile_rows',)])
             plans = self.system_editor.plans()
             documents = [(self.document, changes)] + [(draft.document, edits) for draft, edits in plans]
             # Validate every edit and detect external changes before writing any file.
@@ -235,7 +260,7 @@ class SettingsDialog:
                 draft.accept_saved()
                 if backup:
                     saved.append(str(draft.document.path))
-                    if any(path[0] in (*SCAN_KEYS, 'enabled') for path in edits):
+                    if not self.wallpaper and any(path[0] in (*SCAN_KEYS, 'enabled') for path in edits):
                         self.catalog_needs_update = True
             self.system_editor.refresh_labels()
             self.system_editor.refresh_inherited(self.document.data)
@@ -301,7 +326,7 @@ class SettingsDialog:
             self.status.set(_tr('ROM一覧を更新しました。'))
 
 
-def show_settings_dialog(app_dir, config_path, owner=None):
+def show_settings_dialog(app_dir, config_path, owner=None, *, wallpaper=False):
     import tkinter as tk
     from ui_text import configure_from_path
     configure_from_path(config_path)
@@ -309,7 +334,7 @@ def show_settings_dialog(app_dir, config_path, owner=None):
     root = tk.Tk()
     root.withdraw()
     try:
-        SettingsDialog(root, app_dir, document)
+        SettingsDialog(root, app_dir, document, wallpaper=wallpaper)
         root.deiconify()
         # Tk replaces/reconfigures its native wrapper when it is first mapped.
         # Assign the external owner only after that transition has completed.

@@ -2,6 +2,24 @@
 
 Windowsがデスクトップの一部として認識しているモニターに、ゲームを無音で表示します。起動時に各モニターの位置と解像度を取得し、割り当てたゲームの縦横比に合わせ、モニターごとに最大4行の範囲で映像の端が切れにくい配置を選びます。映像は縦横比を保って各枠いっぱいに拡大し、はみ出した端を切り取ります。ソフトウェア描画のlibretroコアを使用します。
 
+## 壁紙専用の設定
+
+`configure_wallpaper.bat` で設定アプリを開きます。`build_wallpaper_settings.bat` でビルドした場合は `dist/RetroNativeWallpaperSettings/RetroNativeWallpaperSettings.exe` を直接起動できます。
+
+設定は `%LOCALAPPDATA%\RetroNativeWallpaper\config.json` と、その下の `systems\*.json` に保存します。JSON形式と項目名はRetroNativeSaverと共通です。元のセーバー設定を初期値としてコピーする場合は、壁紙用の設定を作る前に `configure_wallpaper.bat --import-saver "E:\Emulator\RetroNativeSaver\config.json"` を実行します。ROM・コア・BIOSの参照先は共有できます。壁紙のログを有効にすると、壁紙のフォルダー内の `logs` に保存します。
+
+壁紙では、複数モニター、最大行数、画面ごとの枠数上限、FPS、タイトル表示、有効なソフトウェア描画機種、ROMフォルダー、コア設定を読み込みます。最大行数が0なら4行まで自動で選びます。セーバー専用の項目もJSON上で保持されます。変更は壁紙の次回起動から反映されます。
+
+## 起動
+
+設定済みの機種とROMフォルダーからゲームを選ぶ場合は、引数なしで起動します。
+
+```powershell
+python .\native_wallpaper.py
+```
+
+表示したいゲームを明示する場合は、従来どおり引数を指定できます。
+
 ```powershell
 python .\native_wallpaper.py `
   --system-config 'E:\Emulator\RetroNativeSaver\systems\nes.json' `
