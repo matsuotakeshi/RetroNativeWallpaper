@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 
+from app_version import APP_VERSION
 from desktop_launch import _object_name
 from diagnostic_io import _DiagnosticStream
 from independent_slots import duration_seconds, run_slot
@@ -1096,6 +1097,7 @@ def main():
         worker(Path(sys.argv[2]))
         return
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=f"RetroNativeWallpaper {APP_VERSION}")
     parser.add_argument("--profile", type=Path, default=default_profile(),
                         help="Wallpaper settings folder")
     parser.add_argument("--system-config", default=[], type=Path, action="append",
@@ -1145,6 +1147,7 @@ def supervise(args):
     previous_handler = signal.signal(signal.SIGINT, stop.request)
     first_layout = True
     try:
+        print(f"[wallpaper] RetroNativeWallpaper {APP_VERSION}", flush=True)
         power.create()
         tray.thread.start()
         while settings is not None and time.monotonic() < deadline and not stop.poll():

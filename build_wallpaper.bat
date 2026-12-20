@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0"
 python -m PyInstaller --noconfirm RetroNativeWallpaper.spec
 if errorlevel 1 exit /b 1
-for %%F in (LICENSE COPYRIGHT THIRD_PARTY_NOTICES.md) do (
+for %%F in (README.md LICENSE COPYRIGHT THIRD_PARTY_NOTICES.md) do (
     copy /y "%%F" "dist\RetroNativeWallpaper\%%F" >nul
     if errorlevel 1 exit /b 1
 )

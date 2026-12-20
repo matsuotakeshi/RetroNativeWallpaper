@@ -1,4 +1,5 @@
-RetroNativeSaver - a tiled libretro screensaver for Windows
+RetroNativeWallpaper - tiled libretro live wallpaper for Windows
+Derived from RetroNativeSaver - a tiled libretro screensaver for Windows
 Copyright (c) 2026 matsuotakeshi
 SPDX-License-Identifier: GPL-3.0-only
 
@@ -26,4 +27,5 @@ project's GPL-3.0-only declaration does not replace those notices or licenses.
 See THIRD_PARTY_NOTICES.md, cores/X1_LICENSE.txt, and third_party/licenses/.
 The license documents themselves retain their original notices.
 
-Project and contact: https://github.com/matsuotakeshi/RetroNativeSaver
+Project and contact: https://github.com/matsuotakeshi/RetroNativeWallpaper
+Upstream: https://github.com/matsuotakeshi/RetroNativeSaver
