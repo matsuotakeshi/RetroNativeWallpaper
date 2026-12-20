@@ -1,3 +1,4 @@
+import ctypes as ct
 import sys
 import tempfile
 import unittest
@@ -33,6 +34,55 @@ class WallpaperRotationTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "win32", "Windows wallpaper worker")
 class WallpaperPausedFrameTests(unittest.TestCase):
+    def wallpaper_window(self, insert_after):
+        window = wallpaper.WallpaperWindow.__new__(wallpaper.WallpaperWindow)
+        window.hwnd = 123
+        window.insert_after = insert_after
+        window.tile_index = 0
+        window.layout_ready = True
+        window.wallpaper_visible = False
+        window.first_frame_submitted = False
+        window.mem_dc, window.mem_w, window.mem_h = 456, 320, 240
+        window.brightness_alpha = 0
+        return window
+
+    def test_layered_tile_submits_entire_bitmap_before_first_show(self):
+        window = self.wallpaper_window(insert_after=42)
+        actions = []
+        with (patch.object(wallpaper.USER, "UpdateLayeredWindow",
+                           side_effect=lambda *args: actions.append("publish") or True) as update,
+              patch.object(wallpaper.USER, "SetWindowPos",
+                           side_effect=lambda *args: actions.append("show") or True),
+              patch.object(window, "_frame_submitted")):
+            window.present()
+            window.present()
+        self.assertEqual(actions, ["publish", "show", "publish"])
+        self.assertEqual(update.call_args.args[4], window.mem_dc)
+        self.assertTrue(window.wallpaper_visible)
+
+    def test_normal_tile_repaints_exposed_area_from_cached_bitmap(self):
+        window = self.wallpaper_window(insert_after=None)
+
+        def begin_paint(hwnd, data):
+            paint = ct.cast(data, ct.POINTER(wallpaper.PaintStruct)).contents
+            paint.bounds = wallpaper.wt.RECT(5, 10, 105, 90)
+            return 789
+
+        with (patch.object(wallpaper.USER, "SetWindowPos", return_value=True),
+              patch.object(wallpaper.USER, "InvalidateRect") as invalidate,
+              patch.object(wallpaper.USER, "BeginPaint", side_effect=begin_paint),
+              patch.object(wallpaper.USER, "EndPaint") as end,
+              patch.object(wallpaper.saver.gdi32, "BitBlt", return_value=True) as blit,
+              patch.object(window, "_frame_submitted") as submitted):
+            window.present()
+            submitted.assert_not_called()
+            # The system can request a repaint after uncovering a paused tile.
+            window._proc(window.hwnd, wallpaper.saver.WM_PAINT, 0, 0)
+        invalidate.assert_called_once_with(window.hwnd, None, False)
+        blit.assert_called_once_with(789, 5, 10, 100, 80, 456, 5, 10, wallpaper.saver.SRCCOPY)
+        submitted.assert_called_once_with()
+        end.assert_called_once()
+
     def test_shows_cached_frame_when_layout_arrives_while_monitor_is_paused(self):
         session, monitor = 1, 2
         timeout = wallpaper.WAIT_TIMEOUT

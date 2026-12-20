@@ -53,6 +53,13 @@ saver = load_saver()
 USER = ct.WinDLL("user32", use_last_error=True)
 KERNEL = saver.kernel32
 WINDOW_ENUM = ct.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+
+class PaintStruct(ct.Structure):
+    _fields_ = [("dc", wt.HDC), ("erase", wt.BOOL), ("bounds", wt.RECT),
+                ("restore", wt.BOOL), ("update", wt.BOOL), ("reserved", wt.BYTE * 32)]
+
+
 SIGNATURES = {
     "GetShellWindow": (wt.HWND,),
     "GetClassNameW": (ct.c_int, wt.HWND, wt.LPWSTR, ct.c_int),
@@ -67,7 +74,10 @@ SIGNATURES = {
     "IsWindow": (wt.BOOL, wt.HWND),
     "SetWindowPos": (wt.BOOL, wt.HWND, wt.HWND, ct.c_int, ct.c_int,
                      ct.c_int, ct.c_int, wt.UINT),
-    "SetLayeredWindowAttributes": (wt.BOOL, wt.HWND, wt.DWORD, wt.BYTE, wt.DWORD),
+    "UpdateLayeredWindow": (wt.BOOL, wt.HWND, wt.HDC, ct.POINTER(wt.POINT), ct.POINTER(wt.SIZE),
+                            wt.HDC, ct.POINTER(wt.POINT), wt.COLORREF, ct.c_void_p, wt.DWORD),
+    "BeginPaint": (wt.HDC, wt.HWND, ct.POINTER(PaintStruct)),
+    "EndPaint": (wt.BOOL, wt.HWND, ct.POINTER(PaintStruct)),
     "SetProcessDpiAwarenessContext": (wt.BOOL, wt.HANDLE),
     "OpenInputDesktop": (wt.HANDLE, wt.DWORD, wt.BOOL, wt.DWORD),
     "CloseDesktop": (wt.BOOL, wt.HANDLE),
@@ -102,7 +112,7 @@ SWP_SHOWWINDOW = 0x0040
 SWP_NOACTIVATE = 0x0010
 SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
-LWA_ALPHA = 2
+ULW_OPAQUE = 4
 STOP_DIALOG_TITLE = "RetroNativeWallpaper の停止確認"
 MB_ICONERROR = 0x0010
 MB_YESNO = 0x0004
@@ -414,6 +424,7 @@ class WallpaperWindow(saver.GDIWindow):
         self.aspect_reported = False
         self.layout_ready = False
         self.wallpaper_visible = False
+        self.first_frame_submitted = False
         self.brightness_alpha = round(255 * (100 - brightness) / 100)
 
     def _prepare_window_geometry(self):
@@ -428,9 +439,8 @@ class WallpaperWindow(saver.GDIWindow):
         return x, y, width, height, style, extended, parent
 
     def _show_created_window(self):
-        if self.insert_after and not USER.SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA):
-            raise ct.WinError(ct.get_last_error())
-        # The disabled window is shown only after an actual game frame is painted.
+        # Keep the tile hidden until the first game frame is ready to publish.
+        pass
 
     def begin_composite(self):
         if self.aspect_reported and self.geometry.rectangle(self.tile_index) is not None:
@@ -457,12 +467,49 @@ class WallpaperWindow(saver.GDIWindow):
             return
         if self.brightness_alpha:
             self.draw_fade_black(self.brightness_alpha)
-        super().present()
-        if not self.wallpaper_visible and getattr(self, "_startup_unfaded_slots", ()):
+        if self.insert_after:
+            # Publish the whole backing bitmap even if Explorer or another app
+            # clips the tile's window DC. DWM retains this image while paused.
+            size = wt.SIZE(self.mem_w, self.mem_h)
+            origin = wt.POINT()
+            if not USER.UpdateLayeredWindow(self.hwnd, None, None, ct.byref(size), self.mem_dc,
+                                            ct.byref(origin), 0, None, ULW_OPAQUE):
+                raise ct.WinError(ct.get_last_error())
+        if not self.wallpaper_visible:
             flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
             if not USER.SetWindowPos(self.hwnd, self.insert_after, 0, 0, 0, 0, flags):
                 raise ct.WinError(ct.get_last_error())
             self.wallpaper_visible = True
+        if self.insert_after:
+            self._frame_submitted()
+        else:
+            USER.InvalidateRect(self.hwnd, None, False)
+
+    def _proc(self, hwnd, msg, wparam, lparam):
+        if msg == saver.WM_PAINT and not self.insert_after and self.wallpaper_visible:
+            # Older WorkerW layouts use a normal window. Repaint it from the
+            # retained bitmap when exposed, even if emulation is paused.
+            paint = PaintStruct()
+            dc = USER.BeginPaint(hwnd, ct.byref(paint))
+            if dc:
+                try:
+                    rect = paint.bounds
+                    if rect.right > rect.left and rect.bottom > rect.top and self.mem_dc:
+                        if saver.gdi32.BitBlt(dc, rect.left, rect.top, rect.right - rect.left,
+                                             rect.bottom - rect.top, self.mem_dc, rect.left, rect.top,
+                                             saver.SRCCOPY):
+                            self._frame_submitted()
+                finally:
+                    USER.EndPaint(hwnd, ct.byref(paint))
+            return 0
+        return super()._proc(hwnd, msg, wparam, lparam)
+
+    def _frame_submitted(self):
+        from startup_timing import presented
+        presented(self, getattr(self, "_startup_pending_present", ()))
+        self._startup_pending_present = []
+        if not self.first_frame_submitted:
+            self.first_frame_submitted = True
             sys.stdout.write(f"[wallpaper] tile={self.tile_index + 1} first frame shown hwnd={self.hwnd}\n")
             sys.stdout.flush()
 
