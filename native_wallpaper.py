@@ -74,8 +74,7 @@ SIGNATURES = {
     "IsWindow": (wt.BOOL, wt.HWND),
     "SetWindowPos": (wt.BOOL, wt.HWND, wt.HWND, ct.c_int, ct.c_int,
                      ct.c_int, ct.c_int, wt.UINT),
-    "UpdateLayeredWindow": (wt.BOOL, wt.HWND, wt.HDC, ct.POINTER(wt.POINT), ct.POINTER(wt.SIZE),
-                            wt.HDC, ct.POINTER(wt.POINT), wt.COLORREF, ct.c_void_p, wt.DWORD),
+    "SetLayeredWindowAttributes": (wt.BOOL, wt.HWND, wt.COLORREF, wt.BYTE, wt.DWORD),
     "BeginPaint": (wt.HDC, wt.HWND, ct.POINTER(PaintStruct)),
     "EndPaint": (wt.BOOL, wt.HWND, ct.POINTER(PaintStruct)),
     "SetProcessDpiAwarenessContext": (wt.BOOL, wt.HANDLE),
@@ -112,7 +111,7 @@ SWP_SHOWWINDOW = 0x0040
 SWP_NOACTIVATE = 0x0010
 SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
-ULW_OPAQUE = 4
+LWA_ALPHA = 2
 STOP_DIALOG_TITLE = "RetroNativeWallpaper の停止確認"
 MB_ICONERROR = 0x0010
 MB_YESNO = 0x0004
@@ -440,7 +439,8 @@ class WallpaperWindow(saver.GDIWindow):
 
     def _show_created_window(self):
         # Keep the tile hidden until the first game frame is ready to publish.
-        pass
+        if self.insert_after and not USER.SetLayeredWindowAttributes(self.hwnd, 0, 255, LWA_ALPHA):
+            raise ct.WinError(ct.get_last_error())
 
     def begin_composite(self):
         if self.aspect_reported and self.geometry.rectangle(self.tile_index) is not None:
@@ -467,28 +467,18 @@ class WallpaperWindow(saver.GDIWindow):
             return
         if self.brightness_alpha:
             self.draw_fade_black(self.brightness_alpha)
-        if self.insert_after:
-            # Publish the whole backing bitmap even if Explorer or another app
-            # clips the tile's window DC. DWM retains this image while paused.
-            size = wt.SIZE(self.mem_w, self.mem_h)
-            origin = wt.POINT()
-            if not USER.UpdateLayeredWindow(self.hwnd, None, None, ct.byref(size), self.mem_dc,
-                                            ct.byref(origin), 0, None, ULW_OPAQUE):
-                raise ct.WinError(ct.get_last_error())
         if not self.wallpaper_visible:
             flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
             if not USER.SetWindowPos(self.hwnd, self.insert_after, 0, 0, 0, 0, flags):
                 raise ct.WinError(ct.get_last_error())
             self.wallpaper_visible = True
-        if self.insert_after:
-            self._frame_submitted()
-        else:
-            USER.InvalidateRect(self.hwnd, None, False)
+        # Explorer's layered children need redirection enabled before painting
+        # and an update region after being shown. Keep that backing image when
+        # the game pauses so no emulated frame is needed to repaint.
+        USER.InvalidateRect(self.hwnd, None, False)
 
     def _proc(self, hwnd, msg, wparam, lparam):
-        if msg == saver.WM_PAINT and not self.insert_after and self.wallpaper_visible:
-            # Older WorkerW layouts use a normal window. Repaint it from the
-            # retained bitmap when exposed, even if emulation is paused.
+        if msg == saver.WM_PAINT and self.wallpaper_visible:
             paint = PaintStruct()
             dc = USER.BeginPaint(hwnd, ct.byref(paint))
             if dc:
