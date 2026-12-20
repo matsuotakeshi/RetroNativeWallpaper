@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +29,38 @@ class WallpaperRotationTests(unittest.TestCase):
         self.assertIsNone(wallpaper.wallpaper_rotation_pick(unavailable, playing, {failed}))
         self.assertEqual(wallpaper.wallpaper_rotation_pick([*unavailable, alternative], playing, {failed}),
                          alternative)
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows wallpaper worker")
+class WallpaperPausedFrameTests(unittest.TestCase):
+    def test_shows_cached_frame_when_layout_arrives_while_monitor_is_paused(self):
+        session, monitor = 1, 2
+        timeout = wallpaper.WAIT_TIMEOUT
+        geometry = Mock()
+        geometry.rectangle.side_effect = [None, (0, 0, 320, 240)]
+        win = SimpleNamespace(aspect_reported=True, should_close=False, pump=Mock(),
+                              wallpaper_visible=False, tile_index=0, embedded_rect=(0, 0, 1, 1))
+        render = Mock()
+
+        def wait_for_next_frame(api, spec_path, *, window_factory, wait_until_active):
+            self.assertTrue(wait_until_active(win, render))
+
+        with tempfile.TemporaryDirectory() as folder:
+            spec = Path(folder) / "tile.json"
+            spec.write_text('{"wallpaper_geometry":"geometry","playback_event":"session",'
+                            '"visibility_event":"monitor","parent":123}', encoding="utf-8")
+            with (patch.object(wallpaper, "Geometry", return_value=geometry),
+                  patch.object(wallpaper, "run_slot", side_effect=wait_for_next_frame),
+                  patch.object(wallpaper.USER, "SetProcessDpiAwarenessContext"),
+                  patch.object(wallpaper.USER, "IsWindow", return_value=True),
+                  patch.object(wallpaper.KERNEL, "OpenEventW", side_effect=[session, monitor]),
+                  patch.object(wallpaper.KERNEL, "CloseHandle"),
+                  patch.object(wallpaper.KERNEL, "WaitForSingleObject",
+                               side_effect=[timeout, timeout, 0, timeout, timeout,
+                                            0, timeout, timeout, 0, 0])):
+                wallpaper.worker(spec)
+        self.assertEqual(geometry.rectangle.call_count, 2)
+        render.assert_called_once_with()
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows wallpaper supervisor")

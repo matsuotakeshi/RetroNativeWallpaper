@@ -159,8 +159,28 @@ def run_slot(api, spec_path, *, window_factory=None, wait_until_active=None):
         pacer = FramePacer(av.timing.fps, cfg.get('independent_max_fps', 30), time.monotonic())
         print(f'[timing] slot={index+1} core_fps={av.timing.fps:.3f} display_fps={1/pacer.display_period:.3f}', flush=True)
         start = None
+        elapsed = 0.0
         calls = 0
         paused_seconds = 0.0
+
+        def present_frame():
+            win.begin_composite()
+            if core.frame_bytes:
+                width, height = win.client_size()
+                win.draw_frame_to_rect(core.frame_bytes, core.frame_w, core.frame_h,
+                    core.frame_pitch, core.pixel_format, core.display_aspect, 0, 0, width, height,
+                    bottom_up=core.frame_bottom_up)
+                if cfg.get('overlay', {}).get('enabled', True):
+                    win.draw_overlay(system['name'], spec['title'], 0, 0, width, height, cfg.get('overlay', {}))
+            alpha = fade_alpha(elapsed, duration, fade)
+            if alpha:
+                win.draw_fade_black(alpha)
+            if controls is not None:
+                controls.draw(api, win)
+            if core.frame_bytes and index + 1 not in getattr(win, "_startup_unfaded_slots", ()):
+                startup.arm_presentation(win, [index + 1], alpha)
+            win.present()
+
         if wait_until_active is not None:
             core._startup_input_clock = lambda: time.monotonic() - paused_seconds
         while True:
@@ -171,7 +191,7 @@ def run_slot(api, spec_path, *, window_factory=None, wait_until_active=None):
                 api.hard_exit_process(0)
             if wait_until_active is not None:
                 paused_at = time.monotonic()
-                if wait_until_active(win):
+                if wait_until_active(win, present_frame):
                     resumed = time.monotonic()
                     paused = resumed - paused_at
                     paused_seconds += paused
@@ -193,22 +213,7 @@ def run_slot(api, spec_path, *, window_factory=None, wait_until_active=None):
             api.write_runtime_trace('SLOT_RUNNING' if start is not None else 'WAIT_FRAME',
                                     slot=index + 1, system=system['name'], rom=rom.name, call_count=calls)
             if pacer.should_present(now):
-                win.begin_composite()
-                if core.frame_bytes:
-                    width, height = win.client_size()
-                    win.draw_frame_to_rect(core.frame_bytes, core.frame_w, core.frame_h,
-                        core.frame_pitch, core.pixel_format, core.display_aspect, 0, 0, width, height,
-                        bottom_up=core.frame_bottom_up)
-                    if cfg.get('overlay', {}).get('enabled', True):
-                        win.draw_overlay(system['name'], spec['title'], 0, 0, width, height, cfg.get('overlay', {}))
-                alpha = fade_alpha(elapsed, duration, fade)
-                if alpha:
-                    win.draw_fade_black(alpha)
-                if controls is not None:
-                    controls.draw(api, win)
-                if core.frame_bytes and index + 1 not in getattr(win, "_startup_unfaded_slots", ()):
-                    startup.arm_presentation(win, [index + 1], alpha)
-                win.present()
+                present_frame()
             if start is not None and not rotation_requested and cfg.get('cycle_enabled', True) and elapsed >= duration:
                 if rotation_due:
                     Path(rotation_due).touch()

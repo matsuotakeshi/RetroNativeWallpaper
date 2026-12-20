@@ -474,7 +474,7 @@ def worker(spec_path):
                                geometry=geometry, aspect_path=spec_path.with_suffix(".aspect"),
                                brightness=spec["brightness"], **kwargs)
 
-    def wait_until_active(win):
+    def wait_until_active(win, present_frame=None):
         waited = False
         while True:
             waiting_for = active
@@ -492,8 +492,12 @@ def worker(spec_path):
             win.pump()
             if win.should_close or not USER.IsWindow(spec["parent"]):
                 saver.hard_exit_process(0)
-            if win.aspect_reported:
-                resize_tile(saver, win, geometry, win.tile_index)
+            if waiting_for == visible and present_frame is not None:
+                # Layout may arrive after the first frame put this tile to sleep.
+                # Present the cached frame without calling the emulation core.
+                rect = geometry.rectangle(win.tile_index)
+                if rect is not None and (not win.wallpaper_visible or rect != tuple(win.embedded_rect)):
+                    present_frame()
             if KERNEL.WaitForSingleObject(waiting_for, 50) not in (0, WAIT_TIMEOUT):
                 raise ct.WinError(ct.get_last_error())
 
