@@ -96,7 +96,7 @@ class SettingsDialog:
             style.theme_use('vista')
         outer = ttk.Frame(root, padding=14)
         outer.pack(fill='both', expand=True)
-        ttk.Label(outer, text=_tr('保存後は、通知領域の「設定を再読み込み」、コンソールのCtrl+D、または次回起動で反映されます。') if wallpaper
+        ttk.Label(outer, text=_tr('保存後は、通知領域の「設定を再読み込み」、Ctrl+Alt+Shift+R、または次回起動で反映されます。') if wallpaper
                   else _tr('設定は次回のスクリーンセーバー起動から反映されます。')).pack(anchor='w')
         ttk.Label(outer, text=str(document.path), wraplength=760, foreground='#555555').pack(anchor='w', pady=(3, 10))
         notebook = ttk.Notebook(outer)
@@ -290,7 +290,7 @@ class SettingsDialog:
                         self.catalog_needs_update = True
             self.system_editor.refresh_labels()
             self.system_editor.refresh_inherited(self.document.data)
-            saved_label = ('{v0}ファイルを保存しました。壁紙はCtrl+Dでも設定を読み直せます。' if self.wallpaper
+            saved_label = ('{v0}ファイルを保存しました。壁紙はCtrl+Alt+Shift+Rでも設定を読み直せます。' if self.wallpaper
                            else '{v0}ファイルを保存しました。次回起動から反映します。')
             text = _tr(saved_label, v0=len(saved)) if saved else _tr('変更はありません。')
             if self.catalog_needs_update:

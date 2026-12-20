@@ -2,7 +2,7 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 if sys.platform == "win32":
     import native_wallpaper as wallpaper
@@ -11,6 +11,37 @@ if sys.platform == "win32":
 
 @unittest.skipUnless(sys.platform == "win32", "Windows notification area")
 class WallpaperTrayTests(unittest.TestCase):
+    def test_registers_and_releases_hotkeys_and_dispatches_available_commands(self):
+        controls = wallpaper.WallpaperControls(Path.cwd())
+        power = wallpaper.WallpaperPowerWindow(controls.commands)
+        power.hwnd = 123
+        with (patch.object(wallpaper.USER, "RegisterPowerSettingNotification", return_value=1),
+              patch.object(wallpaper.USER, "RegisterHotKey", side_effect=[True, False]) as register,
+              patch.object(wallpaper.USER, "UnregisterHotKey") as unregister,
+              patch.object(power, "_unregister_power_notification")):
+            power._show_created_window()
+            self.assertEqual(register.call_args_list, [call(123, 1, 0x4007, ord("R")),
+                                                       call(123, 2, 0x4007, ord("L"))])
+            self.assertEqual(power.registered_hotkeys, {1})
+            power._proc(123, wallpaper.WM_HOTKEY, 1, 0)
+            controls.poll()
+            self.assertTrue(controls.take_reload())
+            self.assertFalse(controls.take_lists())
+            power._proc(123, wallpaper.saver.WM_DESTROY, 0, 0)
+            unregister.assert_called_once_with(123, 1)
+            self.assertFalse(power.registered_hotkeys)
+
+    def test_rom_hotkey_waits_for_stop_dialog_and_is_taken_once(self):
+        controls = wallpaper.WallpaperControls(Path.cwd())
+        power = wallpaper.WallpaperPowerWindow(controls.commands)
+        power.registered_hotkeys.add(2)
+        power._proc(123, wallpaper.WM_HOTKEY, 2, 0)
+        controls.poll()
+        with patch.object(controls, "dialog_open", side_effect=[True, False, False]):
+            self.assertFalse(controls.take_lists())
+            self.assertTrue(controls.take_lists())
+            self.assertFalse(controls.take_lists())
+
     def test_handles_shell_menu_notifications_for_its_own_icon(self):
         icon = NotificationIcon.__new__(NotificationIcon)
         icon.open_menu = Mock()

@@ -77,7 +77,7 @@ class WallpaperListDialog:
         self.root.bind("<Escape>", lambda _: self.close())
         frame = ttk.Frame(self.root, padding=12)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text=tr("ゲームを選んで登録・解除します。選択への反映は次回起動またはCtrl+Dです。")).pack(anchor="w")
+        ttk.Label(frame, text=tr("ゲームを選んで登録・解除します。選択への反映は次回起動またはCtrl+Alt+Shift+Rです。")).pack(anchor="w")
         area = ttk.Frame(frame)
         area.pack(fill="both", expand=True, pady=8)
         self.view = ttk.Treeview(area, columns=("system", "game", "status"), show="headings", selectmode="browse")

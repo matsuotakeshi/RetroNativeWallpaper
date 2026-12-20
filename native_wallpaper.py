@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from itertools import zip_longest
 import json
 import math
-import msvcrt
 import os
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -86,6 +85,8 @@ SIGNATURES = {
     "IsIconic": (wt.BOOL, wt.HWND),
     "ShowWindowAsync": (wt.BOOL, wt.HWND, ct.c_int),
     "SetForegroundWindow": (wt.BOOL, wt.HWND),
+    "RegisterHotKey": (wt.BOOL, wt.HWND, ct.c_int, wt.UINT, wt.UINT),
+    "UnregisterHotKey": (wt.BOOL, wt.HWND, ct.c_int),
 }
 for name, (result, *args) in SIGNATURES.items():
     function = getattr(USER, name)
@@ -112,6 +113,9 @@ IDYES = 6
 SPI_GETSCREENSAVERRUNNING = 0x0072
 PBT_APMSUSPEND = 0x0004
 WM_TIMER = 0x0113
+WM_HOTKEY = 0x0312
+MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT = 0x0001, 0x0002, 0x0004, 0x4000
+WALLPAPER_HOTKEYS = {1: ("R", "reload"), 2: ("L", "lists")}
 WM_DPICHANGED = 0x02E0
 SYNCHRONIZE = 0x00100000
 WAIT_TIMEOUT = 258
@@ -147,23 +151,35 @@ def input_desktop_name():
 class WallpaperPowerWindow(saver.GDIWindow):
     """Receive power and layout broadcasts for the lifetime of the supervisor."""
 
-    def __init__(self):
+    def __init__(self, commands):
         super().__init__(preview_mode=True, hide_cursor=False)
         self._class_name = f"RetroNativeWallpaperPower_{uuid.uuid4().hex}"
         self.display_inactive = False
         self.suspended = False
         self.layout_revision = 0
         self.taskbar_created = USER.RegisterWindowMessageW("TaskbarCreated")
+        self.commands = commands
+        self.registered_hotkeys = set()
 
     def _show_created_window(self):
         guid = (ct.c_ubyte * 16).from_buffer_copy(saver.SESSION_DISPLAY_GUID)
         self.power_notification = saver.user32.RegisterPowerSettingNotification(self.hwnd, ct.byref(guid), 0)
         if not self.power_notification:
             raise RuntimeError("Could not register for display power notifications.")
+        modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT
+        for hotkey_id, (key, _) in WALLPAPER_HOTKEYS.items():
+            if USER.RegisterHotKey(self.hwnd, hotkey_id, modifiers, ord(key)):
+                self.registered_hotkeys.add(hotkey_id)
 
     def _proc(self, hwnd, msg, wparam, lparam):
         if msg == saver.WM_DESTROY:
+            for hotkey_id in self.registered_hotkeys:
+                USER.UnregisterHotKey(hwnd, hotkey_id)
+            self.registered_hotkeys.clear()
             self._unregister_power_notification()
+            return 0
+        if msg == WM_HOTKEY and wparam in self.registered_hotkeys:
+            self.commands.put(WALLPAPER_HOTKEYS[wparam][1])
             return 0
         if msg in (saver.WM_DISPLAYCHANGE, WM_DPICHANGED) or (
                 self.taskbar_created and msg == self.taskbar_created):
@@ -262,16 +278,6 @@ class WallpaperTrayWindow(saver.GDIWindow):
         if self.hwnd:
             saver.user32.PostMessageW(self.hwnd, saver.WM_CLOSE, 0, 0)
         self.thread.join(timeout=3)
-
-
-def console_shortcut():
-    if not msvcrt.kbhit():
-        return None
-    key = msvcrt.getwch()
-    if key in ("\0", "\xe0"):
-        msvcrt.getwch()
-        return None
-    return {"\x04": "reload", "\x0c": "lists"}.get(key)  # Ctrl+D / Ctrl+L
 
 
 def desktop_monitors(multi_monitor=True):
@@ -538,6 +544,7 @@ class WallpaperControls:
         self.commands = SimpleQueue()
         self.settings_process = None
         self.reload_requested = False
+        self.lists_requested = False
         self.requested = False
         self.approved = threading.Event()
         self.dialog = None
@@ -593,6 +600,8 @@ class WallpaperControls:
                 self.requested = True
             elif command == "reload":
                 self.reload_requested = True
+            elif command == "lists":
+                self.lists_requested = True
             elif command == "settings":
                 self.open_settings()
         if self.requested and not self.approved.is_set():
@@ -606,6 +615,12 @@ class WallpaperControls:
         if self.dialog_open():
             return False
         requested, self.reload_requested = self.reload_requested, False
+        return requested
+
+    def take_lists(self):
+        if self.dialog_open():
+            return False
+        requested, self.lists_requested = self.lists_requested, False
         return requested
 
 
@@ -847,8 +862,8 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                 launch(system, rom, monitor_index)
             start = end
         print(f"[wallpaper] monitors={list(monitors)} shell_pid={layout.shell_pid} parent={parent} icon_layer={icons}; "
-              f"brightness={brightness}%; Ctrl+C confirms stop; Ctrl+D reloads settings and systems; "
-              "Ctrl+L opens ROM lists", flush=True)
+              f"brightness={brightness}%; Ctrl+C confirms stop; Ctrl+Alt+Shift+R reloads settings and systems; "
+              "Ctrl+Alt+Shift+L opens ROM lists", flush=True)
         if pause_reason:
             print(f"[wallpaper] paused: {pause_reason}", flush=True)
         next_monitor_check = time.monotonic() + DESKTOP_POLL_SECONDS
@@ -886,29 +901,27 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                 list_dialog.pump()
                 if list_dialog.closed:
                     list_dialog = None
-            tray_reload = stop.take_reload()
-            shortcut = console_shortcut() if console and not (session_reason or stop.dialog_open() or tray_reload) else None
-            if shortcut == "lists":
+            if stop.take_reload():
+                try:
+                    updated = reload_settings()
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                    print(f"[wallpaper] reload failed; continuing: {exc}", flush=True)
+                    from ui_text import tr
+                    stop.report_error(tr("設定を読み込めません"), exc)
+                else:
+                    print("[wallpaper] reloading settings and system selection", flush=True)
+                    return updated
+            if not session_reason and layout_published and stop.take_lists():
                 if list_dialog is None:
                     visible = [game_by_tile[index] for index, proc in enumerate(workers)
-                               if layout_published and proc.poll() is None and aspect_paths[index].is_file()]
+                               if proc.poll() is None and aspect_paths[index].is_file()]
                     try:
                         list_dialog = WallpaperListDialog(profile, visible)
                     except (OSError, RuntimeError, ValueError) as exc:
                         print(f"[wallpaper] could not open ROM lists: {exc}", flush=True)
                 else:
                     list_dialog.root.lift()
-            if tray_reload or shortcut == "reload":
-                try:
-                    updated = reload_settings()
-                except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
-                    print(f"[wallpaper] reload failed; continuing: {exc}", flush=True)
-                    if tray_reload:
-                        from ui_text import tr
-                        stop.report_error(tr("設定を読み込めません"), exc)
-                else:
-                    print("[wallpaper] reloading settings and system selection", flush=True)
-                    return updated
+                    list_dialog.root.focus_force()
             if pause_reason:
                 time.sleep(0.1)
                 continue
@@ -1088,8 +1101,8 @@ def supervise(args):
     settings = reload_settings()
     deadline = time.monotonic() + args.seconds if args.seconds is not None else math.inf
     USER.SetProcessDpiAwarenessContext(ct.c_void_p(-4))
-    power = WallpaperPowerWindow()
     stop = WallpaperControls(profile)
+    power = WallpaperPowerWindow(stop.commands)
     configure(settings[0])
     tray = WallpaperTrayWindow(stop.commands)
     previous_handler = signal.signal(signal.SIGINT, stop.request)
@@ -1106,6 +1119,11 @@ def supervise(args):
                 logs.mkdir(exist_ok=True)
                 log_path = str(logs / f"wallpaper-{os.getpid()}-{time.time_ns()}.log")
             with wallpaper_logging(log_path):
+                if first_layout:
+                    for hotkey_id in WALLPAPER_HOTKEYS.keys() - power.registered_hotkeys:
+                        key, action = WALLPAPER_HOTKEYS[hotkey_id]
+                        print(f"[wallpaper] could not register Ctrl+Alt+Shift+{key} ({action})",
+                              file=sys.stderr, flush=True)
                 attachment = wait_for_desktop(power, stop, bool(config.get("multi_monitor", True)), deadline)
                 if attachment is None:
                     print("[wallpaper] stopped", flush=True)
