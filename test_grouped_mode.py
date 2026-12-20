@@ -111,7 +111,7 @@ class GroupedModeTests(unittest.TestCase):
 
     def test_computer_tiles_keep_machine_settings_and_favorite_input(self):
         group=['msx','x1','x68000','pc88','pc98']
-        selected=[json.loads((Path(__file__).parent/'systems'/f'{sid}.json').read_text(encoding='utf-8-sig')) for sid in group]
+        selected=[json.loads((Path(__file__).parent/'systems.example'/f'{sid}.json').read_text(encoding='utf-8-sig')) for sid in group]
         before=copy.deepcopy(selected)
         catalogs=Catalogs({sid:[Path(f'{sid}_{i}.rom') for i in range(80)] for sid in group})
         systems,catalogs=mode.scheduler_inputs(selected,catalogs,64)

@@ -63,7 +63,7 @@ class FM7Tests(unittest.TestCase):
         functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ('scan_roms','should_exclude_rom')]
         ns = dict(Path=Path, zipfile=Mock())
         exec(compile(ast.Module(body=functions,type_ignores=[]), '<catalog>', 'exec'), ns)
-        cfg = json.loads(Path(__file__).with_name('systems').joinpath('fm7.json').read_text())
+        cfg = json.loads(Path(__file__).with_name('systems.example').joinpath('fm7.json').read_text())
         with tempfile.TemporaryDirectory() as tmp:
             for name in ['Game (Disk 1).d77','Game (Disk 2).d77','Game (Disk 3).d77','Other.d88','Tape.t77','Save.xm7','fm7.zip']:
                 (Path(tmp)/name).touch()
