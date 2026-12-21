@@ -582,6 +582,7 @@ class WallpaperControls:
         self.commands = SimpleQueue()
         self.settings_process = None
         self.reload_requested = False
+        self.shuffle_requested = False
         self.lists_requested = False
         self.requested = False
         self.approved = threading.Event()
@@ -638,6 +639,8 @@ class WallpaperControls:
                 self.requested = True
             elif command == "reload":
                 self.reload_requested = True
+            elif command == "shuffle":
+                self.shuffle_requested = True
             elif command == "lists":
                 self.lists_requested = True
             elif command == "settings":
@@ -661,6 +664,12 @@ class WallpaperControls:
         requested, self.lists_requested = self.lists_requested, False
         return requested
 
+    def take_shuffle(self):
+        if self.dialog_open():
+            return False
+        requested, self.shuffle_requested = self.shuffle_requested, False
+        return requested
+
 
 def wallpaper_title_key(system, rom):
     # Ignore common filename metadata, such as region and revision tags.
@@ -674,6 +683,20 @@ def wallpaper_rotation_pick(catalog, playing, failed_roms):
     candidates = [(system, rom) for system, rom in catalog
                   if rom not in used and wallpaper_title_key(system, rom) not in titles]
     return random.choice(candidates) if candidates else None
+
+
+def wallpaper_shuffle_candidates(catalog, playing, failed_roms):
+    used = {rom for _, rom in playing}
+    titles = {wallpaper_title_key(system, rom) for system, rom in playing}
+    candidates = list(catalog)
+    random.shuffle(candidates)
+    for system, rom in candidates:
+        title = wallpaper_title_key(system, rom)
+        if rom in used or rom in failed_roms or title in titles:
+            continue
+        used.add(rom)
+        titles.add(title)
+        yield system, rom
 
 
 def wallpaper_fill_candidates(games, limit, scanned, lists):
@@ -794,6 +817,8 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
         rotation_catalogs = {}
         rotation_lists = None
         replacing = None
+        shuffle_tiles = []
+        shuffle_candidates = iter(())
         next_rotation = 0.0
         startup_timeout = max(1, float(config.get("worker_start_hang_timeout_seconds", 45)))
         failed = set()
@@ -979,10 +1004,12 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     system, rom = game_by_tile[index]
                     failed_roms.add(rom)
                     if replacing is not None and replacing[0] == index:
-                        _, monitor_index, previous = replacing
+                        _, monitor_index, previous, manual = replacing
                         print(f"[wallpaper] rotation failed for tile {index + 1} / {rom.name}; "
                               f"restoring {previous[1].name} (code {status})", flush=True)
                         launch(*previous, monitor_index, index=index)
+                        if manual:
+                            shuffle_tiles.append(index)
                         replacing = None
                         continue
                     if not scanned:
@@ -1052,7 +1079,33 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                 geometry.publish(rects)
                 layout_published = True
                 replacing = None
-            if cycle["cycle_enabled"] and layout_published and now >= next_rotation:
+            if not layout_published:
+                time.sleep(0.1)
+                continue
+            if stop.take_shuffle():
+                playing = [game_by_tile[index] for index in living]
+                shuffle_tiles = [index for index in living if game_by_tile[index][1] not in fixed_roms]
+                random.shuffle(shuffle_tiles)
+                if shuffle_tiles:
+                    systems = ([catalog[0][0] for catalog in scanned.values()] if scanned else
+                               [system for system, _ in playing if system.get("rom_dir")])
+                    catalogs = {system["_config_path"]: rotation_catalog(system) for system in systems}
+                    shuffle_candidates = wallpaper_shuffle_candidates(
+                        (game for catalog in catalogs.values() for game in catalog), playing, failed_roms)
+                    print(f"[wallpaper] shuffle requested for {len(shuffle_tiles)} tiles", flush=True)
+
+            while shuffle_tiles and shuffle_tiles[-1] in failed:
+                shuffle_tiles.pop()
+            replacement = None
+            manual = bool(shuffle_tiles)
+            if manual:
+                index = shuffle_tiles.pop()
+                monitor_index = next(i for i, indices in enumerate(tile_indices) if index in indices)
+                replacement = next(shuffle_candidates, None)
+                if replacement is None:
+                    shuffle_tiles.clear()
+                    print("[wallpaper] shuffle: no more unused titles", flush=True)
+            elif cycle["cycle_enabled"] and now >= next_rotation:
                 next_rotation = now + 1.0
                 playing = [game_by_tile[index] for index in living]
                 # Serve the longest-waiting tile first when several are due.
@@ -1061,18 +1114,18 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                              if monitor_index not in paused_monitors
                              for index in indices if rotation_paths[index].is_file())
                 for _, index, monitor_index in due:
-                    current = game_by_tile[index]
-                    replacement = wallpaper_rotation_pick(rotation_catalog(current[0]), playing, failed_roms)
+                    system = game_by_tile[index][0]
+                    replacement = wallpaper_rotation_pick(rotation_catalog(system), playing, failed_roms)
                     if replacement is not None:
-                        replacing = (index, monitor_index, current)
                         break
-                if replacing is not None:
-                    index, monitor_index, current = replacing
-                    print(f"[wallpaper] rotating tile {index + 1}: {current[1].name} -> {replacement[1].name}", flush=True)
-                    workers[index].kill()
-                    workers[index].wait(timeout=5)
-                    launch(*replacement, monitor_index, index=index)
-                    layout_published = False
+            if replacement is not None:
+                current = game_by_tile[index]
+                replacing = (index, monitor_index, current, manual)
+                print(f"[wallpaper] rotating tile {index + 1}: {current[1].name} -> {replacement[1].name}", flush=True)
+                workers[index].kill()
+                workers[index].wait(timeout=5)
+                launch(*replacement, monitor_index, index=index)
+                layout_published = False
             time.sleep(0.1)
     finally:
         try:

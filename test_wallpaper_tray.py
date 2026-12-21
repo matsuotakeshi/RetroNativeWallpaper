@@ -66,6 +66,27 @@ class WallpaperTrayTests(unittest.TestCase):
             self.assertTrue(controls.take_reload())
             self.assertFalse(controls.take_reload())
 
+    def test_shuffle_menu_dispatches_a_one_time_request(self):
+        controls = wallpaper.WallpaperControls(Path.cwd())
+        icon = NotificationIcon.__new__(NotificationIcon)
+        icon.commands = controls.commands
+        icon.window = 123
+        icon.data = wallpaper.ct.create_string_buffer(1)
+        icon.notify = Mock()
+        icon.icon_rect = Mock(return_value=1)
+        icon.user = Mock()
+        icon.user.TrackPopupMenu.return_value = 3
+        with patch("wallpaper_tray._tr", side_effect=lambda label: label):
+            icon.open_menu()
+        self.assertEqual(icon.user.AppendMenuW.call_args_list[2].args[2:],
+                         (3, "全タイルをシャッフル"))
+        controls.poll()
+        with patch.object(controls, "dialog_open", side_effect=[True, False, False]):
+            self.assertFalse(controls.take_shuffle())
+            self.assertTrue(controls.take_shuffle())
+            self.assertFalse(controls.take_shuffle())
+        self.assertFalse(controls.take_reload())
+
     def test_launches_bundled_settings_with_the_running_wallpaper_profile(self):
         with TemporaryDirectory() as folder:
             profile = Path(folder)

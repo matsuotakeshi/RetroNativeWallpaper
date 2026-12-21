@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from independent_slots import run_slot, select_slot
 from runtime_policy import FramePacer, persistent_failure, watchdog_timeout
+from startup_input import StartTwice
 
 
 class RuntimePolicyTests(unittest.TestCase):
@@ -123,6 +124,48 @@ class RuntimePolicyTests(unittest.TestCase):
             self.assertLessEqual(win.present.call_count, 28)
             self.assertIs(api.start_slot_with_retry.call_args.kwargs['single_core_process'], True)
             api.hard_exit_process.assert_called_once_with(75)
+
+    def test_wallpaper_megacd_starts_after_emulated_seconds_under_load(self):
+        class ExitTile(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gate = root / 'gate'
+            gate.touch()
+            spec = dict(system={'id': 'megacd', 'name': 'Mega-CD'}, rom='test.chd', index=0,
+                        cfg={'fade_enabled': False, 'overlay': {'enabled': False}},
+                        gate=str(gate), parent=1, hide_cursor=False, rect=[0, 0, 100, 100],
+                        content_dir=tmp, duration=22, title='Test')
+            path = root / 'spec.json'
+            path.write_text(json.dumps(spec), encoding='utf-8')
+            api = Mock()
+            win = Mock(should_close=False, _startup_unfaded_slots={1})
+            win.client_size.return_value = (100, 100)
+            api.GDIWindow.return_value = win
+            core = Mock(frame_bytes=b'frame')
+            av = SimpleNamespace(timing=SimpleNamespace(fps=60))
+            api.start_slot_with_retry.return_value = (core, av, None, None)
+            api.hard_exit_process.side_effect = ExitTile
+            startup = StartTwice(interval_seconds=2)
+            presses = []
+            clock = 0.0
+
+            def run_frame():
+                if startup.advance(core._startup_input_clock()):
+                    presses.append(core.run_frame.call_count)
+                advance_clock(1 / 24)
+
+            def advance_clock(seconds):
+                nonlocal clock
+                clock += seconds
+
+            core.run_frame.side_effect = run_frame
+            with patch('independent_slots.time.monotonic', side_effect=lambda: clock), patch(
+                    'independent_slots.time.sleep', side_effect=advance_clock):
+                with self.assertRaises(ExitTile):
+                    run_slot(api, path, wait_until_active=Mock(return_value=False))
+            self.assertEqual(presses, [301, 421])
 
 
 if __name__ == '__main__':

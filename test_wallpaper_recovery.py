@@ -1,4 +1,5 @@
 import ctypes as ct
+import json
 import sys
 import tempfile
 import unittest
@@ -30,6 +31,63 @@ class WallpaperRotationTests(unittest.TestCase):
         self.assertIsNone(wallpaper.wallpaper_rotation_pick(unavailable, playing, {failed}))
         self.assertEqual(wallpaper.wallpaper_rotation_pick([*unavailable, alternative], playing, {failed}),
                          alternative)
+
+    def test_shuffle_excludes_current_titles_failed_roms_and_region_duplicates(self):
+        system = {"id": "nes"}
+        current = (system, Path("Duck Hunt (World).nes"))
+        failed = Path("Mario.nes")
+        alternative = (system, Path("Ice Climber (World).nes"))
+        catalog = [current, (system, Path("Duck Hunt (Japan).nes")), (system, failed),
+                   alternative, (system, Path("Ice Climber (Japan).nes")), alternative]
+        picks = list(wallpaper.wallpaper_shuffle_candidates(catalog, [current], {failed}))
+        self.assertEqual(len(picks), 1)
+        self.assertEqual(wallpaper.wallpaper_title_key(*picks[0]), ("nes", "ice climber"))
+
+    def test_manual_shuffle_replaces_one_tile_on_each_monitor_with_auto_rotation_off(self):
+        monitors = ((0, 0, 1920, 1080), (1920, 0, 1080, 1920))
+        layout = SimpleNamespace(parent=1, icons=2, monitors=monitors, child_rects=monitors, shell_pid=3)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            machine = {"id": "nes", "name": "NES", "_config_path": "nes.json", "rom_dir": folder}
+            catalog = [(machine, root / f"{name}.nes") for name in ("A", "B", "C", "D")]
+            geometry = Mock(tag="test-geometry")
+            power = Mock(layout_revision=0, hwnd=4)
+            power.pause_reason.return_value = None
+            reload_settings = Mock()
+            launched = []
+
+            def start(command, **_):
+                spec_path = Path(command[-1])
+                spec = json.loads(spec_path.read_text(encoding="utf-8"))
+                launched.append((spec["index"], Path(spec["rom"]).stem,
+                                 spec["rect"][0], spec["cfg"]["cycle_enabled"]))
+                spec_path.with_suffix(".aspect").write_text("1.33", encoding="ascii")
+                return Mock(**{"poll.return_value": None})
+
+            stop = wallpaper.WallpaperControls(root)
+            stop.commands.put("shuffle")
+            poll = stop.poll
+            with (patch.object(stop, "poll", side_effect=lambda: poll() or geometry.publish.call_count >= 3),
+                  patch.object(wallpaper, "Geometry", return_value=geometry),
+                  patch.object(wallpaper, "WorkerWorkspace", return_value=Mock(path=root)),
+                  patch.object(wallpaper, "close_job"), patch.object(wallpaper, "layout_changed", return_value=False),
+                  patch.object(wallpaper.KERNEL, "CreateEventW", return_value=1),
+                  patch.object(wallpaper.KERNEL, "SetEvent", return_value=True),
+                  patch.object(wallpaper.KERNEL, "CloseHandle"),
+                  patch.object(wallpaper.USER, "IsWindow", return_value=True),
+                  patch.object(wallpaper.saver, "_create_worker_job_object", return_value=1),
+                  patch.object(wallpaper.saver, "_assign_worker_to_job", return_value=True),
+                  patch.object(wallpaper.subprocess, "Popen", side_effect=start)):
+                wallpaper.run_wallpaper(
+                    catalog[:2], wallpaper.time.monotonic() + 3, root,
+                    {"max_slots_per_monitor": 1, "wallpaper_pause_when_covered": False},
+                    {"nes.json": catalog}, None, reload_settings, power, stop, layout, 0,
+                    first_layout=True)
+            self.assertEqual(len(launched), 4)
+            self.assertEqual({entry[1] for entry in launched[2:]}, {"C", "D"})
+            self.assertEqual({(entry[0], entry[2]) for entry in launched[2:]}, {(0, 0), (1, 1920)})
+            self.assertFalse(any(entry[3] for entry in launched))
+            reload_settings.assert_not_called()
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows wallpaper worker")

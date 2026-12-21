@@ -71,16 +71,20 @@ class NeoCDTests(unittest.TestCase):
         self.assertEqual(system_dir, self.bios.parent)
         self.assertFalse((self.root / 'slot_0' / 'neocd_system').exists())
 
-    def test_neocd_gets_same_two_start_presses_as_existing_cd_systems(self):
-        for sid in ('neocd', 'pcenginecd', 'megacd'):
-            core = SimpleNamespace(_startup_input=None)
-            apply_loaded_core_settings(core, {}, sid)
-            self.assertIsInstance(core._startup_input, StartTwice)
-            observed = []
-            for now in (0, 4.99, 5, 5.11, 5.99, 6, 6.11, 20):
-                core._startup_input.advance(now)
-                observed.append(core._startup_input.state(0, 1, 0, 3))
-            self.assertEqual(observed, [0, 0, 1, 0, 0, 1, 0, 0])
+    def test_cd_systems_get_two_start_presses_with_an_extra_second_for_mega_cd(self):
+        for sid, interval in (('neocd', 1.0), ('pcenginecd', 1.0), ('megacd', 2.0)):
+            with self.subTest(system=sid):
+                core = SimpleNamespace(_startup_input=None)
+                apply_loaded_core_settings(core, {'startup_start_twice': True}, sid)
+                inputs = core._startup_input
+                self.assertIsInstance(inputs, StartTwice)
+                first = 5.5  # The worker stalled shortly before the first press was due.
+                observed = []
+                for now in (0, 4.99, first, first + .125, first + interval - .01,
+                            first + interval, first + interval + .125, 20):
+                    inputs.advance(now)
+                    observed.append(inputs.state(0, 1, 0, 3))
+                self.assertEqual(observed, [0, 0, 1, 0, 0, 1, 0, 0])
 
     def test_automatic_start_can_be_disabled(self):
         core = SimpleNamespace(_startup_input=None)

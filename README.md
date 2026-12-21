@@ -10,7 +10,9 @@ RetroNativeWallpaper began as a branch of [RetroNativeSaver](https://github.com/
 
 1. Extract the Windows x64 ZIP. Keep both EXE files and the `_internal` folder together.
 2. Open `RetroNativeWallpaperSettings.exe`. Enable a system, select a software-rendered libretro core DLL and your ROM folder, then save. Supply a BIOS if your core requires one.
-3. Run `RetroNativeWallpaper.exe`. Use the Windows notification area icon to open settings, reload them, or stop the wallpaper and return to the usual desktop.
+3. Run `RetroNativeWallpaper.exe`. Use the Windows notification area icon to open settings, reload them, choose **Shuffle All Tiles**, or stop the wallpaper.
+
+**Shuffle All Tiles** picks different games across monitors even when automatic rotation is off. Tiles keep their game if there are too few eligible alternatives. Games pinned with `--rom` stay in place.
 
 Use your own libretro cores, ROMs, and BIOS files. The packaged app runs without a separate installation of Python, RetroArch, or RetroNativeSaver.
 

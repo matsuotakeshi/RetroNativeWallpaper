@@ -87,6 +87,7 @@ ENGLISH = {
     "パスを含まないEXEファイル名を1行に1つ": "one executable name per line, without a directory",
     "設定を開く…": "Open Settings…",
     "設定を再読み込み": "Reload Settings",
+    "全タイルをシャッフル": "Shuffle All Tiles",
     "壁紙を停止…": "Stop Wallpaper…",
     "サインイン時の自動起動": "Start at Windows sign-in",
     "登録": "Register",

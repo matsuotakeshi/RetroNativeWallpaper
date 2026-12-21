@@ -99,6 +99,7 @@ class NotificationIcon:
             items = (
                 ("settings", _tr("設定を開く…")),
                 ("reload", _tr("設定を再読み込み")),
+                ("shuffle", _tr("全タイルをシャッフル")),
                 ("stop", _tr("壁紙を停止…")),
             )
             for command_id, (_, label) in enumerate(items, 1):
