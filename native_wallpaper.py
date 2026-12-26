@@ -137,6 +137,7 @@ create_mutex = ct.WinDLL("kernel32", use_last_error=True).CreateMutexW
 create_mutex.argtypes, create_mutex.restype = [ct.c_void_p, wt.BOOL, wt.LPCWSTR], wt.HANDLE
 
 for name, result, args in (
+    ("AttachConsole", wt.BOOL, [wt.DWORD]),
     ("GetConsoleWindow", wt.HWND, []),
     ("CreateEventW", wt.HANDLE, [ct.c_void_p, wt.BOOL, wt.BOOL, wt.LPCWSTR]),
     ("OpenEventW", wt.HANDLE, [wt.DWORD, wt.BOOL, wt.LPCWSTR]),
@@ -1145,7 +1146,22 @@ def run_wallpaper(games, deadline, profile, config, scanned, log_path, reload_se
                     list_dialog.close()
 
 
+def setup_wallpaper_streams():
+    """Reuse a terminal when launched from one, without allocating a console on the desktop."""
+    if not getattr(sys, "frozen", False):
+        return
+    if sys.argv[1:2] != ["--worker"]:
+        KERNEL.AttachConsole(-1)  # ATTACH_PARENT_PROCESS
+    # PyInstaller's windowed bootloader may leave the standard streams unset.
+    output = "CONOUT$" if KERNEL.GetConsoleWindow() else os.devnull
+    if sys.stdout is None:
+        sys.stdout = open(output, "w", encoding="utf-8", buffering=1)
+    if sys.stderr is None:
+        sys.stderr = open(output, "w", encoding="utf-8", buffering=1)
+
+
 def main():
+    setup_wallpaper_streams()
     if len(sys.argv) == 3 and sys.argv[1] == "--worker":
         worker(Path(sys.argv[2]))
         return

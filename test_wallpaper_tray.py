@@ -9,6 +9,38 @@ if sys.platform == "win32":
     from wallpaper_tray import ICON_ID, NIN_KEYSELECT, WM_CONTEXTMENU, NotificationIcon
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows windowed executable")
+class WallpaperStreamTests(unittest.TestCase):
+    def test_explorer_and_worker_have_writable_streams_without_a_console(self):
+        for args in (["wallpaper.exe"], ["wallpaper.exe", "--worker", "tile.json"]):
+            with self.subTest(args=args):
+                runtime = Mock(frozen=True, argv=args, stdout=None, stderr=None)
+                with (patch.object(wallpaper, "sys", runtime),
+                      patch.object(wallpaper.KERNEL, "AttachConsole", return_value=False) as attach,
+                      patch.object(wallpaper.KERNEL, "GetConsoleWindow", return_value=0)):
+                    wallpaper.setup_wallpaper_streams()
+                if len(args) == 1:
+                    attach.assert_called_once_with(-1)
+                else:
+                    attach.assert_not_called()
+                with runtime.stdout, runtime.stderr:
+                    runtime.stdout.write("first frame\n")
+                    runtime.stderr.flush()
+
+    def test_console_launch_preserves_redirection_and_uses_parent_for_missing_stream(self):
+        redirected = Mock()
+        runtime = Mock(frozen=True, argv=["wallpaper.exe", "--version"], stdout=redirected, stderr=None)
+        with (patch.object(wallpaper, "sys", runtime),
+              patch.object(wallpaper.KERNEL, "AttachConsole", return_value=True) as attach,
+              patch.object(wallpaper.KERNEL, "GetConsoleWindow", return_value=123),
+              patch("builtins.open") as stream):
+            wallpaper.setup_wallpaper_streams()
+        attach.assert_called_once_with(-1)
+        self.assertIs(runtime.stdout, redirected)
+        stream.assert_called_once_with("CONOUT$", "w", encoding="utf-8", buffering=1)
+        self.assertIs(runtime.stderr, stream.return_value)
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows notification area")
 class WallpaperTrayTests(unittest.TestCase):
     def test_registers_and_releases_hotkeys_and_dispatches_available_commands(self):

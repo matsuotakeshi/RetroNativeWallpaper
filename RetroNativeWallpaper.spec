@@ -19,7 +19,7 @@ wallpaper_exe = EXE(
     exclude_binaries=True,
     name="RetroNativeWallpaper",
     icon=icon,
-    console=True,
+    console=False,
 )
 settings_exe = EXE(
     PYZ(settings.pure),

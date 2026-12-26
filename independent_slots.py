@@ -182,7 +182,7 @@ def run_slot(api, spec_path, *, window_factory=None, wait_until_active=None):
             win.present()
 
         if wait_until_active is not None:
-            if (system['id'] == 'megacd' and system.get('startup_start_twice', True)
+            if (system['id'] in {'megacd', 'neocd'} and system.get('startup_start_twice', True)
                     and '_favorite_startup_input' not in system):
                 # The BIOS and CD player only advance when the core runs a frame.
                 core._startup_input_clock = lambda: (calls - 1) * pacer.run_period
