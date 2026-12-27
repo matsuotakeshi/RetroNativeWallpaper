@@ -1,0 +1,51 @@
+name: RN-00b Windows baseline
+on:
+  push:
+    branches:
+      - 'ci/rn-00b-baseline-20261227'
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          architecture: x64
+      - name: Record baseline and prepare
+        id: prepare
+        shell: pwsh
+        run: |
+          git rev-parse HEAD
+          git log -1 --format=%H HEAD^
+          if ((git rev-parse HEAD^) -ne 'a0aa4faeb1ef9bf959c010121dc46a3067dc0bd4') { throw 'Unexpected baseline parent' }
+          python --version
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
+          python -m pip install -r requirements.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip freeze
+          python initialize_config.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Existing unittest suite
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          python -u -m unittest discover -v
+          exit $LASTEXITCODE
+      - name: Existing Windows package build
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          cmd.exe /d /c "call build_wallpaper.bat < NUL"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root = 'dist/RetroNativeWallpaper'
+          $required = @('RetroNativeWallpaper.exe', 'RetroNativeWallpaperSettings.exe', '_internal')
+          foreach ($file in $required) {
+            if (-not (Test-Path (Join-Path $root $file))) { throw "Missing package entry: $file" }
+          }
+          Get-ChildItem $root
+          Get-ChildItem $root -File | Where-Object { $_.Extension -in '.exe', '.scr' } | Get-FileHash -Algorithm SHA256
