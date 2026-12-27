@@ -1,4 +1,4 @@
-name: RN-00b Windows baseline
+name: RN-00c Windows regression
 on:
   push:
     branches:
@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 'a0aa4faeb1ef9bf959c010121dc46a3067dc0bd4'
+          ref: '303e392300339edb55e0b56c5dd4e61eab80c14c'
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -23,7 +23,7 @@ jobs:
         shell: pwsh
         run: |
           git rev-parse HEAD
-          if ((git rev-parse HEAD) -ne 'a0aa4faeb1ef9bf959c010121dc46a3067dc0bd4') { throw 'Unexpected source baseline' }
+          if ((git rev-parse HEAD) -ne '303e392300339edb55e0b56c5dd4e61eab80c14c') { throw 'Unexpected source baseline' }
           python --version
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
           python -m pip install -r requirements.txt
