@@ -66,13 +66,18 @@ class WorkerWorkspace:
         elif proc is not None and proc.poll() is None:
             raise RuntimeError("Cannot verify live worker without its Job")
         # No finalizer: even host shutdown must not delete unverified live data.
+        if not keep_locked_files:
+            if self.path.exists():
+                shutil.rmtree(self.path)
+            return
+
         deadline = time.monotonic() + 2
         while self.path.exists():
             try:
                 shutil.rmtree(self.path)
                 break
             except OSError as exc:
-                if not keep_locked_files or getattr(exc, "winerror", None) not in (5, 32, 33):
+                if getattr(exc, "winerror", None) not in (5, 32, 33):
                     raise
                 if time.monotonic() >= deadline:
                     print(
