@@ -1,5 +1,6 @@
 """Wallpaper-specific aspect fitting and grid choice; shared geometry stays in screen_layout."""
 
+from collections.abc import Sequence
 from statistics import median
 
 from screen_layout import fit_inside
@@ -89,3 +90,34 @@ def cover_wallpaper_cell(aspect, x, y, width, height):
     else:
         draw_width, draw_height = round(height * aspect), height
     return x + (width - draw_width) // 2, y + (height - draw_height) // 2, draw_width, draw_height
+
+
+def tile_rectangles(
+    grids: tuple[tuple[int, int], ...],
+    child_rects: Sequence[tuple[int, int, int, int]],
+    tile_indices: list[list[int]],
+    aspects: dict[int, float],
+    worker_count: int,
+) -> list[tuple[int, int, int, int]]:
+    """Build the published geometry, retaining placeholder slots for failed workers."""
+    rects = [(0, 0, 1, 1)] * worker_count
+    for monitor_index, (columns, rows) in enumerate(grids):
+        x, y, width, height = child_rects[monitor_index]
+        indices = tile_indices[monitor_index]
+        if not indices:
+            continue
+        rows = min(rows, len(indices))
+        monitor_aspects = [aspects[index] for index in indices]
+        for index, (left, top, w, h) in zip(
+            indices,
+            build_wallpaper_slots(width, height, monitor_aspects, rows=rows),
+            strict=True,
+        ):
+            rects[index] = (x + left, y + top, w, h)
+        print(
+            f"[wallpaper] monitor={monitor_index + 1} size={width}x{height} "
+            f"grid={columns}x{rows} tiles={[index + 1 for index in indices]} "
+            f"aspects={[round(a, 3) for a in monitor_aspects]}",
+            flush=True,
+        )
+    return rects
