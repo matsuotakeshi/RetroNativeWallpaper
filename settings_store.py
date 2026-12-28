@@ -2,95 +2,15 @@
 
 from ui_text import tr as _tr
 from copy import deepcopy
-from dataclasses import dataclass
 import datetime
 import json
-import math
 import os
 from pathlib import Path
-import re
 import tempfile
 import uuid
 
 
-@dataclass(frozen=True)
-class Field:
-    path: tuple
-    label: str
-    default: object
-    kind: str = "number"
-    minimum: float = 0
-    maximum: float | None = None
-
-    def parse(self, value):
-        if self.kind == "language":
-            from ui_text import LANGUAGES
-
-            if value not in LANGUAGES:
-                raise ValueError(_tr("言語を一覧から選択してください。"))
-            return value
-        try:
-            if self.kind in ("text", "path"):
-                if not isinstance(value, str) or any(c in value for c in ("\0", "\r", "\n")):
-                    raise ValueError()
-                if self.kind == "path" and '"' in value:
-                    raise ValueError()
-                return value.strip()
-            if self.kind == "bool":
-                if type(value) is not bool:
-                    raise ValueError()
-                return value
-            if self.kind == "executables":
-                if isinstance(value, str):
-                    value = [line.strip() for line in value.splitlines() if line.strip()]
-                if not isinstance(value, (list, tuple)):
-                    raise ValueError()
-                if any(
-                    not isinstance(name, str)
-                    or not name.strip().casefold().endswith(".exe")
-                    or len(name.strip()) <= 4
-                    or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
-                    for name in value
-                ):
-                    raise ValueError()
-                return list({name.strip().casefold(): name.strip() for name in value}.values())
-            if self.kind == "color":
-                value = str(value).strip()
-                if not re.fullmatch(r"#[0-9a-fA-F]{6}", value):
-                    raise ValueError()
-                return value
-            if isinstance(value, bool):
-                raise ValueError()
-            number = float(value)
-            if (
-                not math.isfinite(number)
-                or number < self.minimum
-                or (self.maximum is not None and number > self.maximum)
-                or (self.kind == "int" and not number.is_integer())
-            ):
-                raise ValueError()
-            return int(number) if self.kind == "int" else number
-        except (ValueError, TypeError, OverflowError):
-            if self.kind in ("text", "path"):
-                rule = (
-                    _tr("改行・引用符を含まないパス")
-                    if self.kind == "path"
-                    else _tr("改行を含まない文字列")
-                )
-            elif self.kind == "color":
-                rule = _tr("#RRGGBB 形式（例: #909090）")
-            elif self.kind == "bool":
-                rule = _tr("オンまたはオフ")
-            elif self.kind == "executables":
-                rule = _tr("パスを含まないEXEファイル名を1行に1つ")
-            else:
-                rule = _tr("{v0:g}以上", v0=self.minimum) + (
-                    _tr("、{v0:g}以下", v0=self.maximum) if self.maximum is not None else ""
-                )
-                rule += _tr("の整数") if self.kind == "int" else _tr("の数値")
-            raise ValueError(
-                _tr("「{v0}」は{v1}を指定してください。", v0=_tr(self.label), v1=rule)
-            ) from None
+from settings_field import Field as Field
 
 
 GENERAL = (
