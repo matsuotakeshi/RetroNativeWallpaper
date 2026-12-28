@@ -26,7 +26,7 @@ from independent_slots import duration_seconds, run_slot
 from launch_options import load_config
 from process_cleanup import close_job
 from rom_catalog import scan_roms
-from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grids
+from wallpaper_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grids
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
 from wallpaper_lists import WallpaperListDialog, WallpaperLists
