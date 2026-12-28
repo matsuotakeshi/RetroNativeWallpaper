@@ -24,9 +24,12 @@ def covered_area(bounds, windows):
 
 def covered_monitors(work_areas, windows):
     # Tolerate borders, rounded corners and thin gaps between snapped windows.
-    return {index for index, bounds in enumerate(work_areas)
-            if 100 * covered_area(bounds, windows) >= 95 * (
-                (bounds[2] - bounds[0]) * (bounds[3] - bounds[1]))}
+    return {
+        index
+        for index, bounds in enumerate(work_areas)
+        if 100 * covered_area(bounds, windows)
+        >= 95 * ((bounds[2] - bounds[0]) * (bounds[3] - bounds[1]))
+    }
 
 
 class MonitorInfo(ct.Structure):
@@ -50,8 +53,11 @@ class DesktopVisibility:
             ("IsIconic", wt.BOOL, [wt.HWND]),
             ("IsWindowVisible", wt.BOOL, [wt.HWND]),
             ("GetWindowRect", wt.BOOL, [wt.HWND, ct.POINTER(wt.RECT)]),
-            ("GetLayeredWindowAttributes", wt.BOOL,
-             [wt.HWND, ct.POINTER(wt.COLORREF), ct.POINTER(wt.BYTE), ct.POINTER(wt.DWORD)]),
+            (
+                "GetLayeredWindowAttributes",
+                wt.BOOL,
+                [wt.HWND, ct.POINTER(wt.COLORREF), ct.POINTER(wt.BYTE), ct.POINTER(wt.DWORD)],
+            ),
         ):
             function = getattr(user, name)
             function.restype, function.argtypes = result, args
@@ -75,21 +81,33 @@ class DesktopVisibility:
                 return True
             name = ct.create_unicode_buffer(64)
             if self.user.GetClassNameW(hwnd, name, len(name)) and name.value in {
-                "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+                "Progman",
+                "WorkerW",
+                "Shell_TrayWnd",
+                "Shell_SecondaryTrayWnd",
             }:
                 return True
             cloaked = wt.DWORD()
-            if not self.attribute(hwnd, 14, ct.byref(cloaked), ct.sizeof(cloaked)) and cloaked.value:
+            if (
+                not self.attribute(hwnd, 14, ct.byref(cloaked), ct.sizeof(cloaked))
+                and cloaked.value
+            ):
                 return True
             style = self.user.GetWindowLongW(hwnd, -20)
             if style & 0x00080000:  # WS_EX_LAYERED
                 alpha, flags = wt.BYTE(), wt.DWORD()
-                if (not self.user.GetLayeredWindowAttributes(hwnd, None, ct.byref(alpha), ct.byref(flags))
-                        or flags.value & 1 or (flags.value & 2 and alpha.value < 255)):
+                if (
+                    not self.user.GetLayeredWindowAttributes(
+                        hwnd, None, ct.byref(alpha), ct.byref(flags)
+                    )
+                    or flags.value & 1
+                    or (flags.value & 2 and alpha.value < 255)
+                ):
                     return True
             bounds = wt.RECT()
-            if (not self.attribute(hwnd, 9, ct.byref(bounds), ct.sizeof(bounds))
-                    or self.user.GetWindowRect(hwnd, ct.byref(bounds))):
+            if not self.attribute(
+                hwnd, 9, ct.byref(bounds), ct.sizeof(bounds)
+            ) or self.user.GetWindowRect(hwnd, ct.byref(bounds)):
                 windows.append(dimensions(bounds))
             return True
 

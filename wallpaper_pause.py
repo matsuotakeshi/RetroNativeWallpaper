@@ -6,8 +6,12 @@ from dataclasses import dataclass
 from pathlib import PureWindowsPath
 
 from settings_store import (
-    WALLPAPER_DESKTOP_ONLY, WALLPAPER_FOREGROUND_APPS, WALLPAPER_PAUSE_APPS,
-    WALLPAPER_PAUSE_BATTERY, WALLPAPER_PAUSE_REMOTE, get_value,
+    WALLPAPER_DESKTOP_ONLY,
+    WALLPAPER_FOREGROUND_APPS,
+    WALLPAPER_PAUSE_APPS,
+    WALLPAPER_PAUSE_BATTERY,
+    WALLPAPER_PAUSE_REMOTE,
+    get_value,
 )
 from wallpaper_visibility import MonitorInfo, dimensions
 
@@ -22,10 +26,18 @@ class PlaybackRules:
     @classmethod
     def from_config(cls, config):
         desktop, battery, remote, use_apps, names = (
-            field.parse(get_value(config, field)) for field in (
-                WALLPAPER_DESKTOP_ONLY, WALLPAPER_PAUSE_BATTERY, WALLPAPER_PAUSE_REMOTE,
-                WALLPAPER_PAUSE_APPS, WALLPAPER_FOREGROUND_APPS))
-        return cls(desktop, battery, remote, frozenset(name.casefold() for name in names if use_apps))
+            field.parse(get_value(config, field))
+            for field in (
+                WALLPAPER_DESKTOP_ONLY,
+                WALLPAPER_PAUSE_BATTERY,
+                WALLPAPER_PAUSE_REMOTE,
+                WALLPAPER_PAUSE_APPS,
+                WALLPAPER_FOREGROUND_APPS,
+            )
+        )
+        return cls(
+            desktop, battery, remote, frozenset(name.casefold() for name in names if use_apps)
+        )
 
     def sample(self, state, layout):
         """Return the session-wide reason and the focused wallpaper monitor index."""
@@ -48,9 +60,14 @@ class PlaybackRules:
 
 
 class PowerStatus(ct.Structure):
-    _fields_ = [("ac_line", wt.BYTE), ("battery_flag", wt.BYTE),
-                ("battery_percent", wt.BYTE), ("energy_saver", wt.BYTE),
-                ("battery_lifetime", wt.DWORD), ("battery_full_lifetime", wt.DWORD)]
+    _fields_ = [
+        ("ac_line", wt.BYTE),
+        ("battery_flag", wt.BYTE),
+        ("battery_percent", wt.BYTE),
+        ("energy_saver", wt.BYTE),
+        ("battery_lifetime", wt.DWORD),
+        ("battery_full_lifetime", wt.DWORD),
+    ]
 
 
 class WindowsPlaybackState:
@@ -67,10 +84,18 @@ class WindowsPlaybackState:
             (user, "GetMonitorInfoW", wt.BOOL, [wt.HANDLE, ct.POINTER(MonitorInfo)]),
             (kernel, "GetSystemPowerStatus", wt.BOOL, [ct.POINTER(PowerStatus)]),
             (kernel, "OpenProcess", wt.HANDLE, [wt.DWORD, wt.BOOL, wt.DWORD]),
-            (kernel, "QueryFullProcessImageNameW", wt.BOOL,
-             [wt.HANDLE, wt.DWORD, wt.LPWSTR, ct.POINTER(wt.DWORD)]),
-            (self.wts, "WTSQuerySessionInformationW", wt.BOOL,
-             [wt.HANDLE, wt.DWORD, ct.c_int, ct.POINTER(ct.c_void_p), ct.POINTER(wt.DWORD)]),
+            (
+                kernel,
+                "QueryFullProcessImageNameW",
+                wt.BOOL,
+                [wt.HANDLE, wt.DWORD, wt.LPWSTR, ct.POINTER(wt.DWORD)],
+            ),
+            (
+                self.wts,
+                "WTSQuerySessionInformationW",
+                wt.BOOL,
+                [wt.HANDLE, wt.DWORD, ct.c_int, ct.POINTER(ct.c_void_p), ct.POINTER(wt.DWORD)],
+            ),
             (self.wts, "WTSFreeMemory", None, [ct.c_void_p]),
         ):
             function = getattr(library, name)
@@ -83,7 +108,9 @@ class WindowsPlaybackState:
     def in_remote_session(self):
         data, size = ct.c_void_p(), wt.DWORD()
         # Query the protocol of this session, not an RDP client window on the desktop.
-        if self.wts.WTSQuerySessionInformationW(None, 0xffffffff, 16, ct.byref(data), ct.byref(size)):
+        if self.wts.WTSQuerySessionInformationW(
+            None, 0xFFFFFFFF, 16, ct.byref(data), ct.byref(size)
+        ):
             try:
                 if data and size.value >= ct.sizeof(wt.USHORT):
                     return ct.cast(data, ct.POINTER(wt.USHORT)).contents.value == 2
@@ -109,8 +136,11 @@ class WindowsPlaybackState:
         if self.window_pid(hwnd) != layout.shell_pid:
             return False
         name = ct.create_unicode_buffer(64)
-        return bool(self.user.GetClassNameW(hwnd, name, len(name)) and name.value in (
-            "Progman", "WorkerW", "SHELLDLL_DefView", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"))
+        return bool(
+            self.user.GetClassNameW(hwnd, name, len(name))
+            and name.value
+            in ("Progman", "WorkerW", "SHELLDLL_DefView", "Shell_TrayWnd", "Shell_SecondaryTrayWnd")
+        )
 
     def process_name(self, hwnd):
         pid = self.window_pid(hwnd)

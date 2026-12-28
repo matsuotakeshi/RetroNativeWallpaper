@@ -29,8 +29,9 @@ def auto_grid_for_monitor(width: int, height: int):
     return 2, 2
 
 
-def build_monitor_slots(monitor_rects, virtual_left, virtual_top, gap_pixels=0,
-                        max_slots_per_monitor=16):
+def build_monitor_slots(
+    monitor_rects, virtual_left, virtual_top, gap_pixels=0, max_slots_per_monitor=16
+):
     slots = []
 
     for monitor_index, (left, top, right, bottom) in enumerate(monitor_rects):
@@ -108,8 +109,14 @@ def wallpaper_grids(sizes, aspect_groups, maximum, *, max_rows=4, per_monitor=64
     typical = median(aspect for group in aspect_groups for aspect in group)
     best_by_total = {0: (0, ())}
     for (width, height), group in zip(sizes, aspect_groups, strict=True):
-        options = _wallpaper_grid_options(width, height, median(group) if group else typical,
-                                          max(1, len(group)), min(maximum, per_monitor), max_rows)
+        options = _wallpaper_grid_options(
+            width,
+            height,
+            median(group) if group else typical,
+            max(1, len(group)),
+            min(maximum, per_monitor),
+            max_rows,
+        )
         next_by_total = {}
         for count, (loss, grids) in best_by_total.items():
             for extra, (extra_loss, grid) in options.items():
@@ -137,7 +144,7 @@ def build_wallpaper_slots(width, height, aspects, rows=None):
         rects = []
         for row in range(row_count):
             count = columns + (row < extra)
-            row_aspects = aspects[len(rects):len(rects) + count]
+            row_aspects = aspects[len(rects) : len(rects) + count]
             total = sum(row_aspects)
             y = height * row // row_count
             next_y = height * (row + 1) // row_count
@@ -170,8 +177,7 @@ def cover_wallpaper_cell(aspect, x, y, width, height):
     return x + (width - draw_width) // 2, y + (height - draw_height) // 2, draw_width, draw_height
 
 
-def fit_inside( src_w: int, src_h: int, display_aspect: float,
-                x: int, y: int, w: int, h: int):
+def fit_inside(src_w: int, src_h: int, display_aspect: float, x: int, y: int, w: int, h: int):
     if src_w <= 0 or src_h <= 0:
         return x, y, w, h
 

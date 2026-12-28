@@ -20,8 +20,10 @@ def startup_command(profile):
     if getattr(sys, "frozen", False):
         command = [str(executable.with_name("RetroNativeWallpaperSettings.exe"))]
     else:
-        command = [str(executable.with_name("pythonw.exe")),
-                   str(Path(__file__).with_name("wallpaper_settings.py").resolve())]
+        command = [
+            str(executable.with_name("pythonw.exe")),
+            str(Path(__file__).with_name("wallpaper_settings.py").resolve()),
+        ]
     return [*command, LAUNCH_FLAG, "--profile", str(profile.resolve())]
 
 
@@ -30,17 +32,24 @@ def wallpaper_command(profile):
     if getattr(sys, "frozen", False):
         command = [str(executable.with_name("RetroNativeWallpaper.exe"))]
     else:
-        command = [str(executable.with_name("python.exe")),
-                   str(Path(__file__).with_name("native_wallpaper.py").resolve())]
+        command = [
+            str(executable.with_name("python.exe")),
+            str(Path(__file__).with_name("native_wallpaper.py").resolve()),
+        ]
     return [*command, "--profile", str(profile.resolve())]
 
 
 def launch_wallpaper(profile):
     command = wallpaper_command(profile)
-    subprocess.Popen(command, cwd=Path(command[0]).parent,
-                     creationflags=subprocess.CREATE_NO_WINDOW,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
+    subprocess.Popen(
+        command,
+        cwd=Path(command[0]).parent,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},
+    )
 
 
 def windows_arguments(command):
@@ -54,13 +63,14 @@ def windows_arguments(command):
     if not argv:
         raise ct.WinError(ct.get_last_error())
     try:
-        return argv[:argc.value]
+        return argv[: argc.value]
     finally:
         free(argv)
 
 
 def _registration(key, profile):
     import winreg
+
     try:
         value, kind = winreg.QueryValueEx(key, ENTRY_NAME)
     except FileNotFoundError:
@@ -73,7 +83,10 @@ def _registration(key, profile):
     if not all(Path(path).is_absolute() for path in (*command[:-3], command[-1])):
         return "foreign"
     programs = tuple(Path(path).name.casefold() for path in command[:-3])
-    if programs not in (("retronativewallpapersettings.exe",), ("pythonw.exe", "wallpaper_settings.py")):
+    if programs not in (
+        ("retronativewallpapersettings.exe",),
+        ("pythonw.exe", "wallpaper_settings.py"),
+    ):
         return "foreign"
     if command == startup_command(profile):
         return "current"
@@ -82,6 +95,7 @@ def _registration(key, profile):
 
 def registration_status(profile):
     import winreg
+
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
             return _registration(key, profile)
@@ -91,6 +105,7 @@ def registration_status(profile):
 
 def register_startup(profile):
     import winreg
+
     command = startup_command(profile)
     executables = [*command[:-3], *wallpaper_command(profile)[:-2]]
     for file in executables:
@@ -98,9 +113,14 @@ def register_startup(profile):
             raise FileNotFoundError(_tr("起動に必要なファイルが見つかりません。\n{v0}", v0=file))
     value = subprocess.list2cmdline(command)
     if len(value.encode("utf-16-le")) // 2 > 260:
-        raise ValueError(_tr("自動起動のコマンドが長すぎます。壁紙の配置先またはプロファイルのパスを短くしてください。"))
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
-                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+        raise ValueError(
+            _tr(
+                "自動起動のコマンドが長すぎます。壁紙の配置先またはプロファイルのパスを短くしてください。"
+            )
+        )
+    with winreg.CreateKeyEx(
+        winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+    ) as key:
         if _registration(key, profile) == "foreign":
             raise ValueError(_tr("同じ名前で別のアプリが登録されています。"))
         winreg.SetValueEx(key, ENTRY_NAME, 0, winreg.REG_SZ, value)
@@ -108,9 +128,11 @@ def register_startup(profile):
 
 def unregister_startup(profile):
     import winreg
+
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0,
-                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+        ) as key:
             status = _registration(key, profile)
             if status == "foreign":
                 raise ValueError(_tr("同じ名前で別のアプリが登録されています。"))
@@ -135,12 +157,14 @@ def add_startup_controls(parent, profile):
             text.set(_tr("自動起動の登録状態を読み取れません。\n{v0}", v0=exc))
             status = None
         else:
-            text.set({
-                "missing": _tr("未登録"),
-                "current": _tr("この壁紙とプロファイルで登録済み"),
-                "other": _tr("別の配置先またはプロファイルで登録済み"),
-                "foreign": _tr("同じ名前で別のアプリが登録されています。"),
-            }[status])
+            text.set(
+                {
+                    "missing": _tr("未登録"),
+                    "current": _tr("この壁紙とプロファイルで登録済み"),
+                    "other": _tr("別の配置先またはプロファイルで登録済み"),
+                    "foreign": _tr("同じ名前で別のアプリが登録されています。"),
+                }[status]
+            )
         register.configure(state="normal" if status in ("missing", "other") else "disabled")
         remove.configure(state="normal" if status in ("current", "other") else "disabled")
 

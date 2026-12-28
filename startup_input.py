@@ -14,12 +14,15 @@ class StartTwice:
         if self.started is None:
             self.started = now
         if self.down:
-            if now - self.pressed_at >= .1:
+            if now - self.pressed_at >= 0.1:
                 self.down = False
             return False  # Always expose a release frame before another press.
         # Measure the interval from the actual first press, including after a stall.
-        due = (self.started + self.delay_seconds if self.count == 0
-               else self.pressed_at + self.interval_seconds)
+        due = (
+            self.started + self.delay_seconds
+            if self.count == 0
+            else self.pressed_at + self.interval_seconds
+        )
         if self.count < 2 and now >= due:
             self.down = True
             self.pressed_at = now
@@ -28,7 +31,7 @@ class StartTwice:
         return False
 
     def state(self, port, device, index, ident):
-        if not self.down or port != 0 or (device & 0xff) != 1 or index != 0:
+        if not self.down or port != 0 or (device & 0xFF) != 1 or index != 0:
             return 0
         if ident == 256:  # RETRO_DEVICE_ID_JOYPAD_MASK
             return 1 << 3
