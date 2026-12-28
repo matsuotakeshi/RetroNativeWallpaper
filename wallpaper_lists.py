@@ -23,8 +23,10 @@ class WallpaperLists:
         self.blacklist = _persistent_blacklisted_roms(read_state(self.black_path, "black")[0])
 
     def blocked(self, system, rom):
-        return any(_rom_in_name_map(self.blacklist, key, rom.name)
-                   for key in (system["id"], system.get("name", system["id"])))
+        return any(
+            _rom_in_name_map(self.blacklist, key, rom.name)
+            for key in (system["id"], system.get("name", system["id"]))
+        )
 
     def catalog_games(self, system, paths):
         if "_favorite_startup_input" in system:
@@ -32,13 +34,20 @@ class WallpaperLists:
             del system["_favorite_startup_input"]
         available = [path for path in paths if not self.blocked(system, path)]
         preferred = favorite_candidates(
-            [system], {system["id"]: available}, self.favorites, log=lambda _: None)
+            [system], {system["id"]: available}, self.favorites, log=lambda _: None
+        )
         preferred_paths = {path for _, path in preferred}
         return preferred + [(system, path) for path in available if path not in preferred_paths]
 
     def favorite(self, system, rom):
-        return bool(favorite_candidates([system], {system["id"]: [rom]},
-                                        dict(self.favorites, enabled=True), log=lambda _: None))
+        return bool(
+            favorite_candidates(
+                [system],
+                {system["id"]: [rom]},
+                dict(self.favorites, enabled=True),
+                log=lambda _: None,
+            )
+        )
 
     def toggle_favorite(self, system, rom):
         action = remove_favorite if self.favorite(system, rom) else add_favorite
@@ -77,11 +86,22 @@ class WallpaperListDialog:
         self.root.bind("<Escape>", lambda _: self.close())
         frame = ttk.Frame(self.root, padding=12)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text=tr("ゲームを選んで登録・解除します。選択への反映は次回起動またはCtrl+Alt+Shift+Rです。")).pack(anchor="w")
+        ttk.Label(
+            frame,
+            text=tr(
+                "ゲームを選んで登録・解除します。選択への反映は次回起動またはCtrl+Alt+Shift+Rです。"
+            ),
+        ).pack(anchor="w")
         area = ttk.Frame(frame)
         area.pack(fill="both", expand=True, pady=8)
-        self.view = ttk.Treeview(area, columns=("system", "game", "status"), show="headings", selectmode="browse")
-        for key, label, width in (("system", "機種", 150), ("game", "ゲーム", 420), ("status", "登録状態", 180)):
+        self.view = ttk.Treeview(
+            area, columns=("system", "game", "status"), show="headings", selectmode="browse"
+        )
+        for key, label, width in (
+            ("system", "機種", 150),
+            ("game", "ゲーム", 420),
+            ("status", "登録状態", 180),
+        ):
             self.view.heading(key, text=tr(label))
             self.view.column(key, width=width)
         scrollbar = ttk.Scrollbar(area, orient="vertical", command=self.view.yview)
@@ -90,10 +110,16 @@ class WallpaperListDialog:
         self.view.pack(side="left", fill="both", expand=True)
         buttons = ttk.Frame(frame)
         buttons.pack(fill="x")
-        ttk.Button(buttons, text=tr("お気に入りを登録／解除"),
-                   command=lambda: self.change(self.lists.toggle_favorite)).pack(side="left")
-        ttk.Button(buttons, text=tr("ブラックリストを登録／解除"),
-                   command=lambda: self.change(self.lists.toggle_blacklist)).pack(side="left", padx=6)
+        ttk.Button(
+            buttons,
+            text=tr("お気に入りを登録／解除"),
+            command=lambda: self.change(self.lists.toggle_favorite),
+        ).pack(side="left")
+        ttk.Button(
+            buttons,
+            text=tr("ブラックリストを登録／解除"),
+            command=lambda: self.change(self.lists.toggle_blacklist),
+        ).pack(side="left", padx=6)
         ttk.Button(buttons, text=tr("閉じる"), command=self.close).pack(side="right")
         self.refresh()
         self.root.lift()
@@ -103,9 +129,14 @@ class WallpaperListDialog:
         self.entries = []
         seen = set()
         self.view.delete(*self.view.get_children())
-        stored_favorites = [(dict(id=item["system"]), Path(item["rom"])) for item in self.lists.favorites["items"]]
-        stored_blacklist = [(dict(id=system), Path(rom))
-                            for system, roms in self.lists.blacklist.items() for rom in sorted(roms)]
+        stored_favorites = [
+            (dict(id=item["system"]), Path(item["rom"])) for item in self.lists.favorites["items"]
+        ]
+        stored_blacklist = [
+            (dict(id=system), Path(rom))
+            for system, roms in self.lists.blacklist.items()
+            for rom in sorted(roms)
+        ]
         for system, rom in (*self.active, *stored_favorites, *stored_blacklist):
             key = system["id"].casefold(), rom.name.casefold()
             if key in seen:
@@ -118,8 +149,12 @@ class WallpaperListDialog:
                 status.append(tr("お気に入り"))
             if self.lists.blocked(system, rom):
                 status.append(tr("ブラックリスト"))
-            self.view.insert("", "end", iid=str(index),
-                             values=(system.get("name", system["id"]), rom.name, " / ".join(status)))
+            self.view.insert(
+                "",
+                "end",
+                iid=str(index),
+                values=(system.get("name", system["id"]), rom.name, " / ".join(status)),
+            )
         if self.entries:
             self.view.selection_set(str(min(selected, len(self.entries) - 1)))
 

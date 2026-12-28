@@ -25,6 +25,7 @@ class Field:
     def parse(self, value):
         if self.kind == "language":
             from ui_text import LANGUAGES
+
             if value not in LANGUAGES:
                 raise ValueError(_tr("言語を一覧から選択してください。"))
             return value
@@ -44,9 +45,13 @@ class Field:
                     value = [line.strip() for line in value.splitlines() if line.strip()]
                 if not isinstance(value, (list, tuple)):
                     raise ValueError()
-                if any(not isinstance(name, str) or not name.strip().casefold().endswith(".exe")
-                       or len(name.strip()) <= 4 or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
-                       for name in value):
+                if any(
+                    not isinstance(name, str)
+                    or not name.strip().casefold().endswith(".exe")
+                    or len(name.strip()) <= 4
+                    or re.search(r'[<>:"/\\|?*\x00-\x1f]', name)
+                    for name in value
+                ):
                     raise ValueError()
                 return list({name.strip().casefold(): name.strip() for name in value}.values())
             if self.kind == "color":
@@ -57,14 +62,21 @@ class Field:
             if isinstance(value, bool):
                 raise ValueError()
             number = float(value)
-            if (not math.isfinite(number) or number < self.minimum
-                    or (self.maximum is not None and number > self.maximum)
-                    or (self.kind == "int" and not number.is_integer())):
+            if (
+                not math.isfinite(number)
+                or number < self.minimum
+                or (self.maximum is not None and number > self.maximum)
+                or (self.kind == "int" and not number.is_integer())
+            ):
                 raise ValueError()
             return int(number) if self.kind == "int" else number
         except (ValueError, TypeError, OverflowError):
             if self.kind in ("text", "path"):
-                rule = _tr("改行・引用符を含まないパス") if self.kind == "path" else _tr("改行を含まない文字列")
+                rule = (
+                    _tr("改行・引用符を含まないパス")
+                    if self.kind == "path"
+                    else _tr("改行を含まない文字列")
+                )
             elif self.kind == "color":
                 rule = _tr("#RRGGBB 形式（例: #909090）")
             elif self.kind == "bool":
@@ -72,12 +84,13 @@ class Field:
             elif self.kind == "executables":
                 rule = _tr("パスを含まないEXEファイル名を1行に1つ")
             else:
-                rule = _tr("{v0:g}以上", v0=self.minimum) + (_tr(
-                    "、{v0:g}以下",
-                    v0=self.maximum
-                ) if self.maximum is not None else "")
+                rule = _tr("{v0:g}以上", v0=self.minimum) + (
+                    _tr("、{v0:g}以下", v0=self.maximum) if self.maximum is not None else ""
+                )
                 rule += _tr("の整数") if self.kind == "int" else _tr("の数値")
-            raise ValueError(_tr("「{v0}」は{v1}を指定してください。", v0=_tr(self.label), v1=rule)) from None
+            raise ValueError(
+                _tr("「{v0}」は{v1}を指定してください。", v0=_tr(self.label), v1=rule)
+            ) from None
 
 
 GENERAL = (
@@ -85,7 +98,12 @@ GENERAL = (
     Field(("retroarch_path",), "RetroArchのEXE（空欄で自動検出）", "", "path"),
     Field(("multi_monitor",), "複数モニターに表示する", True, "bool"),
     Field(("tile_rows",), "縦タイル数（0:従来の自動配置、1:各画面に1枠）", 0, "int", 0, 64),
-    Field(("tile_resize_keys_enabled",), "PageUp／PageDownで全画面の縦タイル数を変更・保存する", True, "bool"),
+    Field(
+        ("tile_resize_keys_enabled",),
+        "PageUp／PageDownで全画面の縦タイル数を変更・保存する",
+        True,
+        "bool",
+    ),
     Field(("independent_slots_enabled",), "枠ごとに非同期で入れ替える", False, "bool"),
     Field(("cycle_seconds",), "共通の表示時間（秒）", 240, minimum=1),
     Field(("independent_jitter_seconds",), "表示時間のランダム幅（±秒）", 60),
@@ -120,37 +138,45 @@ GROUP = (
 WALLPAPER_BRIGHTNESS = Field(("wallpaper_brightness",), "壁紙の輝度（%）", 100, "int", 0, 100)
 WALLPAPER_CYCLE = Field(("cycle_enabled",), "ROMの自動切り替えを有効にする", False, "bool")
 WALLPAPER_PAUSE_COVERED = Field(
-    ("wallpaper_pause_when_covered",),
-    "覆われたモニターの壁紙を一時停止する",
-    True,
-    "bool"
+    ("wallpaper_pause_when_covered",), "覆われたモニターの壁紙を一時停止する", True, "bool"
 )
-WALLPAPER_DESKTOP_ONLY = Field(("wallpaper_desktop_only",), "デスクトップ表示時のみ再生する", False, "bool")
+WALLPAPER_DESKTOP_ONLY = Field(
+    ("wallpaper_desktop_only",), "デスクトップ表示時のみ再生する", False, "bool"
+)
 WALLPAPER_PAUSE_APPS = Field(
-    ("wallpaper_pause_on_foreground_apps",),
-    "指定アプリが前面にあるとき一時停止する",
-    False,
-    "bool"
+    ("wallpaper_pause_on_foreground_apps",), "指定アプリが前面にあるとき一時停止する", False, "bool"
 )
-WALLPAPER_PAUSE_BATTERY = Field(("wallpaper_pause_on_battery",), "バッテリー駆動中は一時停止する", False, "bool")
+WALLPAPER_PAUSE_BATTERY = Field(
+    ("wallpaper_pause_on_battery",), "バッテリー駆動中は一時停止する", False, "bool"
+)
 WALLPAPER_PAUSE_REMOTE = Field(
     ("wallpaper_pause_on_remote_desktop",),
     "リモートデスクトップ接続中は一時停止する",
     False,
-    "bool"
+    "bool",
 )
 WALLPAPER_FOREGROUND_APPS = Field(
-    ("wallpaper_foreground_apps",),
-    "停止対象のEXE名（1行に1つ）",
-    (),
-    "executables"
+    ("wallpaper_foreground_apps",), "停止対象のEXE名（1行に1つ）", (), "executables"
 )
 WALLPAPER_PLAYBACK = (
-    WALLPAPER_DESKTOP_ONLY, WALLPAPER_PAUSE_BATTERY, WALLPAPER_PAUSE_REMOTE,
-    WALLPAPER_PAUSE_APPS, WALLPAPER_FOREGROUND_APPS,
+    WALLPAPER_DESKTOP_ONLY,
+    WALLPAPER_PAUSE_BATTERY,
+    WALLPAPER_PAUSE_REMOTE,
+    WALLPAPER_PAUSE_APPS,
+    WALLPAPER_FOREGROUND_APPS,
 )
-FIELDS = {field.path: field for field in (
-    *GENERAL, *TITLE, *GROUP, WALLPAPER_BRIGHTNESS, WALLPAPER_CYCLE, WALLPAPER_PAUSE_COVERED, *WALLPAPER_PLAYBACK)}
+FIELDS = {
+    field.path: field
+    for field in (
+        *GENERAL,
+        *TITLE,
+        *GROUP,
+        WALLPAPER_BRIGHTNESS,
+        WALLPAPER_CYCLE,
+        WALLPAPER_PAUSE_COVERED,
+        *WALLPAPER_PLAYBACK,
+    )
+}
 WEIGHTS = (GROUP[1].path, GROUP[2].path)
 DISABLED = ("single_system_mode", "disabled_systems")
 
@@ -158,11 +184,14 @@ DISABLED = ("single_system_mode", "disabled_systems")
 def get_value(config, field):
     if field.path == ("tile_resize_keys_enabled",) and "tile_resize_keys_enabled" not in config:
         from tile_layout import resize_keys_enabled
+
         return resize_keys_enabled(config)
     value = config
     for key in field.path:
         if not isinstance(value, dict):
-            raise ValueError(_tr("{v0} はJSONオブジェクトにしてください。", v0=" / ".join(field.path[:-1])))
+            raise ValueError(
+                _tr("{v0} はJSONオブジェクトにしてください。", v0=" / ".join(field.path[:-1]))
+            )
         if key not in value:
             return field.default
         value = value[key]
@@ -181,6 +210,7 @@ def display_values(config):
     options = group_options(config)
     if "normal_weight" not in options and "grouped_weight" not in options:
         from single_system_mode import presentation_probability
+
         probability = presentation_probability(options)
         values[WEIGHTS[0]], values[WEIGHTS[1]] = (1 - probability) * 100, probability * 100
     return values
@@ -189,10 +219,17 @@ def display_values(config):
 def group_rows(config):
     """Keep explicit membership and legacy singleton groups, including disabled IDs."""
     from single_system_mode import DEFAULT_GROUPS, configured_groups
+
     options = group_options(config)
     configured_groups(options)  # Validate without saving its normalized result.
-    return deepcopy(options.get("groups", [[s] for s in options["systems"]]
-                    if "systems" in options else [list(g) for g in DEFAULT_GROUPS]))
+    return deepcopy(
+        options.get(
+            "groups",
+            [[s] for s in options["systems"]]
+            if "systems" in options
+            else [list(g) for g in DEFAULT_GROUPS],
+        )
+    )
 
 
 def updated_config(config, changes):
@@ -200,6 +237,7 @@ def updated_config(config, changes):
     for path, raw in changes.items():
         if path == DISABLED:
             from single_system_mode import configured_groups
+
             configured_groups({"disabled_systems": raw})
             value = deepcopy(raw)
         else:
@@ -212,10 +250,13 @@ def updated_config(config, changes):
         parent[path[-1]] = value
     if any(path in changes for path in WEIGHTS):
         from single_system_mode import presentation_probability
+
         try:
             presentation_probability(result["single_system_mode"])
         except ValueError:
-            raise ValueError(_tr("表示の割合は両方を指定し、少なくとも片方を0より大きくしてください。")) from None
+            raise ValueError(
+                _tr("表示の割合は両方を指定し、少なくとも片方を0より大きくしてください。")
+            ) from None
     return result
 
 
@@ -236,7 +277,9 @@ class SettingsDocument:
         if result == self.data:
             return None
         if self.path.read_bytes() != self.original:
-            raise ValueError(_tr("設定ファイルが別の操作で変更されています。画面を閉じて開き直してください。"))
+            raise ValueError(
+                _tr("設定ファイルが別の操作で変更されています。画面を閉じて開き直してください。")
+            )
         # Reject non-serializable/non-finite data during preflight, not midway through a batch.
         json.dumps(result, ensure_ascii=False, allow_nan=False)
         return result
@@ -245,22 +288,26 @@ class SettingsDocument:
         if self.check_changes(changes) is None:
             return None
         from file_transaction import file_locks
+
         with file_locks(self.path):
             result = self.check_changes(changes)
             if result is None:
                 return None
             newline = "\r\n" if b"\r\n" in self.original else "\n"
-            payload = (json.dumps(
-                result,
-                ensure_ascii=False,
-                indent=2,
-                allow_nan=False
-            ) + "\n").replace("\n", newline).encode("utf-8")
-            backup = self.path.with_name(self.path.name + ".bak-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:8])
+            payload = (
+                (json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False) + "\n")
+                .replace("\n", newline)
+                .encode("utf-8")
+            )
+            backup = self.path.with_name(
+                self.path.name
+                + ".bak-"
+                + datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                + "-"
+                + uuid.uuid4().hex[:8]
+            )
             fd, name = tempfile.mkstemp(
-                prefix=self.path.name + ".",
-                suffix=".tmp",
-                dir=self.path.parent
+                prefix=self.path.name + ".", suffix=".tmp", dir=self.path.parent
             )
             temporary = Path(name)
             try:
@@ -273,8 +320,11 @@ class SettingsDocument:
                     stream.flush()
                     os.fsync(stream.fileno())
                 if self.path.read_bytes() != self.original:
-                    raise ValueError(_tr("保存中に設定ファイルが変更されました。画面を開き直してください。"))
+                    raise ValueError(
+                        _tr("保存中に設定ファイルが変更されました。画面を開き直してください。")
+                    )
                 from file_transaction import replace_checked
+
                 replace_checked(temporary, self.path, self.original)
             finally:
                 temporary.unlink(missing_ok=True)

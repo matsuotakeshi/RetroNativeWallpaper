@@ -17,7 +17,7 @@ def windows_language():
         api.argtypes, api.restype = [], ctypes.c_ushort
         language_id = api()
         if language_id:
-            return "ja" if language_id & 0x3ff == 0x11 else "en"
+            return "ja" if language_id & 0x3FF == 0x11 else "en"
     except (AttributeError, OSError):
         pass
     try:
@@ -139,8 +139,7 @@ ENGLISH = {
         "The wallpaper uses temporary save storage. The system ID is preserved."
     ),
     "機種別の表示時間とランダム幅は「全般」より優先されます。配置と上限FPSは「全般」の設定を使います。": (
-        "System duration and jitter override General. Layout and the FPS cap use "
-        "General settings."
+        "System duration and jitter override General. Layout and the FPS cap use General settings."
     ),
     "壁紙の次回起動時にROMフォルダーを読み込みます。": "ROM folders are scanned the next time the wallpaper starts.",
     "設定は次回のスクリーンセーバー起動から反映されます。": "Settings take effect the next time the screensaver starts.",
@@ -527,5 +526,5 @@ ENGLISH = {
         "OK here updates the settings draft. Save with Apply / OK in the parent window; "
         "changes take effect on the next launch."
     ),
-    "Startを追加するROMを選択（複数選択可）": "Select ROMs for an extra Start press (multiple selection allowed)"
+    "Startを追加するROMを選択（複数選択可）": "Select ROMs for an extra Start press (multiple selection allowed)",
 }

@@ -13,7 +13,10 @@ ASSETS = Path(__file__).resolve().parent
 
 
 def default_profile():
-    return Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "RetroNativeWallpaper"
+    return (
+        Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        / "RetroNativeWallpaper"
+    )
 
 
 def profile_path(root, value):
@@ -34,8 +37,10 @@ def write_new_json(path, data):
 
 def initialize_profile(root, import_from=None):
     root = root.resolve()
-    if any((root / filename).exists() for filename in (
-            "native_saver.py", "RetroNativeSaver.scr", "RetroNativeSaver.exe")):
+    if any(
+        (root / filename).exists()
+        for filename in ("native_saver.py", "RetroNativeSaver.scr", "RetroNativeSaver.exe")
+    ):
         raise ValueError("Use a wallpaper profile outside the RetroNativeSaver installation.")
     config_path = profile_path(root, "config.json")
     if config_path.is_file():
@@ -44,7 +49,11 @@ def initialize_profile(root, import_from=None):
         return config_path
     source = Path(import_from).resolve() if import_from else ASSETS / "config.example.json"
     config = load_config(source)
-    source_systems = source.parent / config.get("systems_dir", "systems") if import_from else ASSETS / "systems.example"
+    source_systems = (
+        source.parent / config.get("systems_dir", "systems")
+        if import_from
+        else ASSETS / "systems.example"
+    )
     if not source_systems.is_dir():
         raise ValueError(f"System settings directory not found: {source_systems}")
     destination = profile_path(root, "systems")
@@ -61,8 +70,9 @@ def initialize_profile(root, import_from=None):
             if config.get(key):
                 config[key] = str((source.parent / config[key]).resolve())
     else:
-        config.update(overlay={**config.get("overlay", {}), "enabled": False},
-                      max_slots_per_monitor=64)
+        config.update(
+            overlay={**config.get("overlay", {}), "enabled": False}, max_slots_per_monitor=64
+        )
     config.update(systems_dir="systems", save_dir="save", cycle_enabled=False, fade_enabled=False)
     write_new_json(config_path, config)
     return config_path
@@ -82,7 +92,10 @@ def prepare_system(system, base):
 
 def wallpaper_systems(root, systems_dir):
     for system in load_system_configs(systems_dir):
-        if not system.get("enabled", True) or system.get("render_backend", "software") != "software":
+        if (
+            not system.get("enabled", True)
+            or system.get("render_backend", "software") != "software"
+        ):
             continue
         if system.get("rom_dir") and system.get("core"):
             yield prepare_system(system, root)
@@ -91,12 +104,19 @@ def wallpaper_systems(root, systems_dir):
 def configured_games(root, config, explicit_systems, explicit_roms, limit):
     """Return the seed games and any scanned catalogs for wallpaper auto-fill."""
     from wallpaper_lists import WallpaperLists
+
     lists = WallpaperLists(root)
     if explicit_systems or explicit_roms:
-        if not explicit_systems or not explicit_roms or len(explicit_systems) not in (1, len(explicit_roms)):
+        if (
+            not explicit_systems
+            or not explicit_roms
+            or len(explicit_systems) not in (1, len(explicit_roms))
+        ):
             raise ValueError("Specify --rom together with one --system-config or one per ROM.")
-        systems = [prepare_system(read_system_config(path.resolve()), path.resolve().parent.parent)
-                   for path in explicit_systems]
+        systems = [
+            prepare_system(read_system_config(path.resolve()), path.resolve().parent.parent)
+            for path in explicit_systems
+        ]
         if len(systems) == 1:
             systems *= len(explicit_roms)
         roms = [rom.resolve() for rom in explicit_roms]
@@ -113,8 +133,14 @@ def configured_games(root, config, explicit_systems, explicit_roms, limit):
                 print(f"[wallpaper] blacklist excludes {system['id']} / {rom.name}", flush=True)
                 if not system.get("rom_dir"):
                     continue
-                replacement = next(((machine, path) for machine, candidate in lists.catalog_games(system, scan_roms(system))
-                                    if (path := candidate.resolve()) not in used_roms), None)
+                replacement = next(
+                    (
+                        (machine, path)
+                        for machine, candidate in lists.catalog_games(system, scan_roms(system))
+                        if (path := candidate.resolve()) not in used_roms
+                    ),
+                    None,
+                )
                 if replacement is None:
                     continue
                 games.append(replacement)
@@ -122,13 +148,17 @@ def configured_games(root, config, explicit_systems, explicit_roms, limit):
             else:
                 games.extend(lists.catalog_games(system, [rom]))
         if not games:
-            raise ValueError("No requested ROM could be used after applying the wallpaper blacklist.")
+            raise ValueError(
+                "No requested ROM could be used after applying the wallpaper blacklist."
+            )
         return games, {}
 
     games = []
     catalogs = {}
     for system in wallpaper_systems(root, systems_directory(root, config)):
-        catalog = lists.catalog_games(system, sorted(scan_roms(system), key=lambda path: str(path).casefold()))
+        catalog = lists.catalog_games(
+            system, sorted(scan_roms(system), key=lambda path: str(path).casefold())
+        )
         if catalog:
             catalogs[system["_config_path"]] = catalog
             machine, path = catalog[0]
@@ -136,5 +166,7 @@ def configured_games(root, config, explicit_systems, explicit_roms, limit):
             if len(games) == limit:
                 break
     if not games:
-        raise ValueError(f"No enabled software-rendered system with ROMs. Open the wallpaper settings: {root}")
+        raise ValueError(
+            f"No enabled software-rendered system with ROMs. Open the wallpaper settings: {root}"
+        )
     return games, catalogs
