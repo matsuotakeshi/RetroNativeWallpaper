@@ -5,7 +5,6 @@ from contextlib import contextmanager
 import ctypes as ct
 from ctypes import wintypes as wt
 from dataclasses import dataclass
-from itertools import zip_longest
 import json
 import math
 import os
@@ -31,6 +30,12 @@ from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
 from wallpaper_lists import WallpaperListDialog, WallpaperLists
 from wallpaper_pause import PlaybackRules, WindowsPlaybackState
+from wallpaper_selection import (
+    wallpaper_fill_candidates as _wallpaper_fill_candidates,
+    wallpaper_rotation_pick,
+    wallpaper_shuffle_candidates,
+    wallpaper_title_key as wallpaper_title_key,
+)
 from wallpaper_tray import NotificationIcon, TRAY_MESSAGE
 from wallpaper_visibility import DesktopVisibility
 from worker_workspace import WorkerWorkspace
@@ -765,67 +770,8 @@ class WallpaperControls:
         return requested
 
 
-def wallpaper_title_key(system, rom):
-    # Ignore common filename metadata, such as region and revision tags.
-    title = rom.stem.split(" (", 1)[0].split(" [", 1)[0]
-    return system["id"], title.casefold()
-
-
-def wallpaper_rotation_pick(catalog, playing, failed_roms):
-    used = {rom for _, rom in playing} | failed_roms
-    titles = {wallpaper_title_key(system, rom) for system, rom in playing}
-    candidates = [
-        (system, rom)
-        for system, rom in catalog
-        if rom not in used and wallpaper_title_key(system, rom) not in titles
-    ]
-    return random.choice(candidates) if candidates else None
-
-
-def wallpaper_shuffle_candidates(catalog, playing, failed_roms):
-    used = {rom for _, rom in playing}
-    titles = {wallpaper_title_key(system, rom) for system, rom in playing}
-    candidates = list(catalog)
-    random.shuffle(candidates)
-    for system, rom in candidates:
-        title = wallpaper_title_key(system, rom)
-        if rom in used or rom in failed_roms or title in titles:
-            continue
-        used.add(rom)
-        titles.add(title)
-        yield system, rom
-
-
 def wallpaper_fill_candidates(games, limit, scanned, lists):
-    systems = {system["_config_path"]: system for system, _ in games if system.get("rom_dir")}
-    seen = {wallpaper_title_key(system, rom) for system, rom in games}
-    used_paths = {rom for _, rom in games}
-    catalogs = [
-        scanned[key]
-        if key in scanned
-        else lists.catalog_games(
-            system, sorted(scan_roms(system), key=lambda path: str(path).casefold())
-        )
-        for key, system in systems.items()
-    ]
-    extras = []
-    for group in zip_longest(*catalogs):
-        for game in group:
-            if game is None:
-                continue
-            system, rom = game
-            title = wallpaper_title_key(system, rom)
-            if title in seen:
-                continue
-            path = rom.resolve()
-            if path in used_paths:
-                continue
-            seen.add(title)
-            used_paths.add(path)
-            extras.append((system, path))
-            if len(extras) == limit:
-                return extras
-    return extras
+    return _wallpaper_fill_candidates(games, limit, scanned, lists, scan=scan_roms)
 
 
 @contextmanager
