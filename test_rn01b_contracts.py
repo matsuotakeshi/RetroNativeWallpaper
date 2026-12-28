@@ -42,6 +42,19 @@ class SharedWorkspaceTests(WorkspaceFixture):
         remove.assert_called_once_with(self.workspace.path)
         self.assertTrue(self.marker.is_file())
 
+    def test_default_cleanup_does_not_start_retry_clock(self):
+        with patch("worker_workspace.time.monotonic") as clock:
+            self.workspace.cleanup(Mock(), None)
+        clock.assert_not_called()
+        self.assertFalse(self.workspace.path.exists())
+
+    def test_opt_in_does_not_bypass_live_worker_protection(self):
+        process = Mock()
+        process.poll.return_value = None
+        with self.assertRaises(RuntimeError):
+            self.workspace.cleanup(Mock(), None, process, keep_locked_files=True)
+        self.assertTrue(self.marker.is_file())
+
 
 class WallpaperWorkspaceTests(WorkspaceFixture):
     def test_opt_in_cleanup_retries_transient_sharing_violation(self):
