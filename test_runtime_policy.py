@@ -177,8 +177,8 @@ class RuntimePolicyTests(unittest.TestCase):
                 clock[0] += delay
 
             with (
-                patch("independent_slots.time.monotonic", side_effect=lambda: clock[0]),
-                patch("independent_slots.time.sleep", side_effect=sleep),
+                patch("tile_worker.time.monotonic", side_effect=lambda: clock[0]),
+                patch("tile_worker.time.sleep", side_effect=sleep),
             ):
                 with self.assertRaises(ExitTile):
                     run_slot(api, str(path))
@@ -248,8 +248,8 @@ class RuntimePolicyTests(unittest.TestCase):
 
             core.run_frame.side_effect = run_frame
             with (
-                patch("independent_slots.time.monotonic", side_effect=lambda: clock),
-                patch("independent_slots.time.sleep", side_effect=advance_clock),
+                patch("tile_worker.time.monotonic", side_effect=lambda: clock),
+                patch("tile_worker.time.sleep", side_effect=advance_clock),
             ):
                 with self.assertRaises(ExitTile):
                     run_slot(api, path, wait_until_active=Mock(return_value=False))
