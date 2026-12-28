@@ -1,6 +1,6 @@
 import unittest
 
-from screen_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grids
+from wallpaper_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grids
 
 
 class WallpaperLayoutTests(unittest.TestCase):
