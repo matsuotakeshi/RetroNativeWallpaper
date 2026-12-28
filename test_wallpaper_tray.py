@@ -15,9 +15,11 @@ class WallpaperStreamTests(unittest.TestCase):
         for args in (["wallpaper.exe"], ["wallpaper.exe", "--worker", "tile.json"]):
             with self.subTest(args=args):
                 runtime = Mock(frozen=True, argv=args, stdout=None, stderr=None)
-                with (patch.object(wallpaper, "sys", runtime),
-                      patch.object(wallpaper.KERNEL, "AttachConsole", return_value=False) as attach,
-                      patch.object(wallpaper.KERNEL, "GetConsoleWindow", return_value=0)):
+                with (
+                    patch.object(wallpaper, "sys", runtime),
+                    patch.object(wallpaper.KERNEL, "AttachConsole", return_value=False) as attach,
+                    patch.object(wallpaper.KERNEL, "GetConsoleWindow", return_value=0),
+                ):
                     wallpaper.setup_wallpaper_streams()
                 if len(args) == 1:
                     attach.assert_called_once_with(-1)
@@ -29,11 +31,15 @@ class WallpaperStreamTests(unittest.TestCase):
 
     def test_console_launch_preserves_redirection_and_uses_parent_for_missing_stream(self):
         redirected = Mock()
-        runtime = Mock(frozen=True, argv=["wallpaper.exe", "--version"], stdout=redirected, stderr=None)
-        with (patch.object(wallpaper, "sys", runtime),
-              patch.object(wallpaper.KERNEL, "AttachConsole", return_value=True) as attach,
-              patch.object(wallpaper.KERNEL, "GetConsoleWindow", return_value=123),
-              patch("builtins.open") as stream):
+        runtime = Mock(
+            frozen=True, argv=["wallpaper.exe", "--version"], stdout=redirected, stderr=None
+        )
+        with (
+            patch.object(wallpaper, "sys", runtime),
+            patch.object(wallpaper.KERNEL, "AttachConsole", return_value=True) as attach,
+            patch.object(wallpaper.KERNEL, "GetConsoleWindow", return_value=123),
+            patch("builtins.open") as stream,
+        ):
             wallpaper.setup_wallpaper_streams()
         attach.assert_called_once_with(-1)
         self.assertIs(runtime.stdout, redirected)
@@ -47,13 +53,17 @@ class WallpaperTrayTests(unittest.TestCase):
         controls = wallpaper.WallpaperControls(Path.cwd())
         power = wallpaper.WallpaperPowerWindow(controls.commands)
         power.hwnd = 123
-        with (patch.object(wallpaper.USER, "RegisterPowerSettingNotification", return_value=1),
-              patch.object(wallpaper.USER, "RegisterHotKey", side_effect=[True, False]) as register,
-              patch.object(wallpaper.USER, "UnregisterHotKey") as unregister,
-              patch.object(power, "_unregister_power_notification")):
+        with (
+            patch.object(wallpaper.USER, "RegisterPowerSettingNotification", return_value=1),
+            patch.object(wallpaper.USER, "RegisterHotKey", side_effect=[True, False]) as register,
+            patch.object(wallpaper.USER, "UnregisterHotKey") as unregister,
+            patch.object(power, "_unregister_power_notification"),
+        ):
             power._show_created_window()
-            self.assertEqual(register.call_args_list, [call(123, 1, 0x4007, ord("R")),
-                                                       call(123, 2, 0x4007, ord("L"))])
+            self.assertEqual(
+                register.call_args_list,
+                [call(123, 1, 0x4007, ord("R")), call(123, 2, 0x4007, ord("L"))],
+            )
             self.assertEqual(power.registered_hotkeys, {1})
             power._proc(123, wallpaper.WM_HOTKEY, 1, 0)
             controls.poll()
@@ -110,8 +120,9 @@ class WallpaperTrayTests(unittest.TestCase):
         icon.user.TrackPopupMenu.return_value = 3
         with patch("wallpaper_tray._tr", side_effect=lambda label: label):
             icon.open_menu()
-        self.assertEqual(icon.user.AppendMenuW.call_args_list[2].args[2:],
-                         (3, "全タイルをシャッフル"))
+        self.assertEqual(
+            icon.user.AppendMenuW.call_args_list[2].args[2:], (3, "全タイルをシャッフル")
+        )
         controls.poll()
         with patch.object(controls, "dialog_open", side_effect=[True, False, False]):
             self.assertFalse(controls.take_shuffle())
@@ -124,11 +135,19 @@ class WallpaperTrayTests(unittest.TestCase):
             profile = Path(folder)
             application = profile / "bin" / "RetroNativeWallpaper.exe"
             controls = wallpaper.WallpaperControls(profile)
-            with patch.object(wallpaper.sys, "frozen", True, create=True), patch.object(
-                    wallpaper.sys, "executable", str(application)), patch.object(
-                    wallpaper.subprocess, "Popen") as launch:
+            with (
+                patch.object(wallpaper.sys, "frozen", True, create=True),
+                patch.object(wallpaper.sys, "executable", str(application)),
+                patch.object(wallpaper.subprocess, "Popen") as launch,
+            ):
                 controls.open_settings()
             args, options = launch.call_args
-            self.assertEqual(args[0], [str(application.with_name("RetroNativeWallpaperSettings.exe")),
-                                       "--profile", str(profile)])
+            self.assertEqual(
+                args[0],
+                [
+                    str(application.with_name("RetroNativeWallpaperSettings.exe")),
+                    "--profile",
+                    str(profile),
+                ],
+            )
             self.assertEqual(options["cwd"], profile)

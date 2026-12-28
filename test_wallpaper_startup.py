@@ -23,9 +23,11 @@ class WallpaperStartupTests(unittest.TestCase):
         self.exe.with_name("RetroNativeWallpaper.exe").touch()
         self.key = rf"Software\RetroNativeWallpaperTest-{uuid4()}"
         self.addCleanup(self.delete_test_key)
-        for patcher in (patch.object(startup, "RUN_KEY", self.key),
-                        patch.object(startup.sys, "executable", str(self.exe)),
-                        patch.object(startup.sys, "frozen", True, create=True)):
+        for patcher in (
+            patch.object(startup, "RUN_KEY", self.key),
+            patch.object(startup.sys, "executable", str(self.exe)),
+            patch.object(startup.sys, "frozen", True, create=True),
+        ):
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -68,10 +70,16 @@ class WallpaperStartupTests(unittest.TestCase):
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.key) as key:
             command, kind = winreg.QueryValueEx(key, startup.ENTRY_NAME)
         self.assertEqual(kind, winreg.REG_SZ)
-        self.assertEqual(startup.windows_arguments(command),
-                         [str(self.exe), "--launch-wallpaper", "--profile", str(self.profile)])
+        self.assertEqual(
+            startup.windows_arguments(command),
+            [str(self.exe), "--launch-wallpaper", "--profile", str(self.profile)],
+        )
         with patch.object(startup.subprocess, "Popen") as launch:
             startup.launch_wallpaper(self.profile)
-        self.assertEqual(launch.call_args.args[0], [str(self.exe.with_name("RetroNativeWallpaper.exe")),
-                                                   "--profile", str(self.profile)])
-        self.assertEqual(launch.call_args.kwargs["creationflags"], startup.subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(
+            launch.call_args.args[0],
+            [str(self.exe.with_name("RetroNativeWallpaper.exe")), "--profile", str(self.profile)],
+        )
+        self.assertEqual(
+            launch.call_args.kwargs["creationflags"], startup.subprocess.CREATE_NO_WINDOW
+        )

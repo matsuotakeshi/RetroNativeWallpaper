@@ -20,11 +20,30 @@ class WallpaperConfigurationTests(unittest.TestCase):
             roms.mkdir()
             (roms / "Example.nes").touch()
             main = source / "config.json"
-            main.write_text(json.dumps({"systems_dir": "machines", "save_dir": "other",
-                                       "independent_max_fps": 25, "unknown": [123]}), encoding="utf-8")
+            main.write_text(
+                json.dumps(
+                    {
+                        "systems_dir": "machines",
+                        "save_dir": "other",
+                        "independent_max_fps": 25,
+                        "unknown": [123],
+                    }
+                ),
+                encoding="utf-8",
+            )
             machine = systems / "nes.json"
-            machine.write_text(json.dumps({"id": "nes", "name": "NES", "enabled": True,
-                                          "core": "cores/nes.dll", "rom_dir": "roms"}), encoding="utf-8")
+            machine.write_text(
+                json.dumps(
+                    {
+                        "id": "nes",
+                        "name": "NES",
+                        "enabled": True,
+                        "core": "cores/nes.dll",
+                        "rom_dir": "roms",
+                    }
+                ),
+                encoding="utf-8",
+            )
             original = main.read_bytes(), machine.read_bytes()
             root = Path(folder) / "wallpaper"
             path = initialize_profile(root, main)
@@ -66,8 +85,13 @@ class WallpaperConfigurationTests(unittest.TestCase):
             first, second = roms / "First.nes", roms / "Second.nes"
             first.touch()
             second.touch()
-            system = {"id": "nes", "name": "NES", "core": "nes.dll",
-                      "rom_dir": "roms", "extensions": [".nes"]}
+            system = {
+                "id": "nes",
+                "name": "NES",
+                "core": "nes.dll",
+                "rom_dir": "roms",
+                "extensions": [".nes"],
+            }
             (systems / "nes.json").write_text(json.dumps(system), encoding="utf-8")
             lists = WallpaperLists(root)
             lists.toggle_favorite(system, second)
@@ -85,17 +109,34 @@ class WallpaperConfigurationTests(unittest.TestCase):
             root = Path(folder)
             (root / "systems").mkdir()
             machine = root / "systems/nes.json"
-            machine.write_text(json.dumps({"id": "nes", "name": "NES", "core": "nes.dll",
-                                           "rom_dir": ".", "extensions": [".nes"]}), encoding="utf-8")
+            machine.write_text(
+                json.dumps(
+                    {
+                        "id": "nes",
+                        "name": "NES",
+                        "core": "nes.dll",
+                        "rom_dir": ".",
+                        "extensions": [".nes"],
+                    }
+                ),
+                encoding="utf-8",
+            )
             first, second, normal = (root / f"{name}.nes" for name in ("A", "B", "C"))
             for rom in (first, second, normal):
                 rom.touch()
-            sequence = [{"delay_seconds": 2, "device": "keyboard", "key": "Enter"},
-                        {"delay_seconds": 3, "device": "joypad", "key": "Start"}]
-            save_favorites(root / "favorites.json", {"items": [
-                {"system": "nes", "rom": str(first)},
-                {"system": "nes", "rom": str(second), "startup_input": sequence},
-            ]})
+            sequence = [
+                {"delay_seconds": 2, "device": "keyboard", "key": "Enter"},
+                {"delay_seconds": 3, "device": "joypad", "key": "Start"},
+            ]
+            save_favorites(
+                root / "favorites.json",
+                {
+                    "items": [
+                        {"system": "nes", "rom": str(first)},
+                        {"system": "nes", "rom": str(second), "startup_input": sequence},
+                    ]
+                },
+            )
             games, catalogs = configured_games(root, {}, [], [], 1)
             self.assertEqual(games[0][1], first)
             self.assertNotIn("_favorite_startup_input", games[0][0])

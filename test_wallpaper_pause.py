@@ -17,7 +17,9 @@ class WallpaperPauseTests(unittest.TestCase):
 
     def test_legacy_profile_has_no_additional_pause_rules(self):
         config = {"wallpaper_pause_when_covered": True}
-        self.assertEqual(PlaybackRules.from_config(config).sample(self.state, self.layout), (None, None))
+        self.assertEqual(
+            PlaybackRules.from_config(config).sample(self.state, self.layout), (None, None)
+        )
         self.assertEqual(self.state.mock_calls, [])
 
     def test_each_session_rule_is_independently_enabled(self):
@@ -44,20 +46,28 @@ class WallpaperPauseTests(unittest.TestCase):
         self.state.monitor_rect.assert_not_called()
 
     def test_listed_app_still_pauses_all_monitors_with_desktop_only_enabled(self):
-        rules = PlaybackRules.from_config({
-            "wallpaper_desktop_only": True,
-            "wallpaper_foreground_apps": ["notepad.exe"],
-            "wallpaper_pause_on_foreground_apps": True,
-        })
-        self.assertEqual(rules.sample(self.state, self.layout), ("foreground application: NotePad.EXE", None))
+        rules = PlaybackRules.from_config(
+            {
+                "wallpaper_desktop_only": True,
+                "wallpaper_foreground_apps": ["notepad.exe"],
+                "wallpaper_pause_on_foreground_apps": True,
+            }
+        )
+        self.assertEqual(
+            rules.sample(self.state, self.layout), ("foreground application: NotePad.EXE", None)
+        )
         self.state.monitor_rect.assert_not_called()
 
     def test_app_matching_is_exact_case_insensitive_and_requires_enablement(self):
         config = {"wallpaper_foreground_apps": ["notepad.exe"]}
-        self.assertEqual(PlaybackRules.from_config(config).sample(self.state, self.layout), (None, None))
+        self.assertEqual(
+            PlaybackRules.from_config(config).sample(self.state, self.layout), (None, None)
+        )
         config["wallpaper_pause_on_foreground_apps"] = True
         rules = PlaybackRules.from_config(config)
-        self.assertEqual(rules.sample(self.state, self.layout), ("foreground application: NotePad.EXE", None))
+        self.assertEqual(
+            rules.sample(self.state, self.layout), ("foreground application: NotePad.EXE", None)
+        )
         self.state.process_name.return_value = "my-notepad.exe"
         self.assertEqual(rules.sample(self.state, self.layout), (None, None))
         self.state.process_name.return_value = None
@@ -66,8 +76,9 @@ class WallpaperPauseTests(unittest.TestCase):
     def test_setting_saves_line_separated_exe_names_as_json_list(self):
         field = ("wallpaper_foreground_apps",)
         saved = updated_config({}, {field: "notepad.exe\n\nAPP With Spaces.EXE\nNOTEPAD.exe\n"})
-        self.assertEqual([name.casefold() for name in saved[field[0]]],
-                         ["notepad.exe", "app with spaces.exe"])
+        self.assertEqual(
+            [name.casefold() for name in saved[field[0]]], ["notepad.exe", "app with spaces.exe"]
+        )
         with self.assertRaises(ValueError):
             updated_config({}, {field: r"C:\Apps\Notepad.exe"})
 
