@@ -11,6 +11,18 @@ import uuid
 
 
 from settings_field import Field as Field
+from product_settings import PRODUCT_FIELDS
+from product_settings import (
+    WALLPAPER_BRIGHTNESS as WALLPAPER_BRIGHTNESS,
+    WALLPAPER_CYCLE as WALLPAPER_CYCLE,
+    WALLPAPER_PAUSE_COVERED as WALLPAPER_PAUSE_COVERED,
+    WALLPAPER_DESKTOP_ONLY as WALLPAPER_DESKTOP_ONLY,
+    WALLPAPER_PAUSE_APPS as WALLPAPER_PAUSE_APPS,
+    WALLPAPER_PAUSE_BATTERY as WALLPAPER_PAUSE_BATTERY,
+    WALLPAPER_PAUSE_REMOTE as WALLPAPER_PAUSE_REMOTE,
+    WALLPAPER_FOREGROUND_APPS as WALLPAPER_FOREGROUND_APPS,
+    WALLPAPER_PLAYBACK as WALLPAPER_PLAYBACK,
+)
 
 
 GENERAL = (
@@ -55,48 +67,7 @@ GROUP = (
     Field(("single_system_mode", "grouped_weight"), "グループ表示の割合", 50),
     Field(("single_system_mode", "max_fps"), "グループ表示の上限 FPS", 25, minimum=1),
 )
-WALLPAPER_BRIGHTNESS = Field(("wallpaper_brightness",), "壁紙の輝度（%）", 100, "int", 0, 100)
-WALLPAPER_CYCLE = Field(("cycle_enabled",), "ROMの自動切り替えを有効にする", False, "bool")
-WALLPAPER_PAUSE_COVERED = Field(
-    ("wallpaper_pause_when_covered",), "覆われたモニターの壁紙を一時停止する", True, "bool"
-)
-WALLPAPER_DESKTOP_ONLY = Field(
-    ("wallpaper_desktop_only",), "デスクトップ表示時のみ再生する", False, "bool"
-)
-WALLPAPER_PAUSE_APPS = Field(
-    ("wallpaper_pause_on_foreground_apps",), "指定アプリが前面にあるとき一時停止する", False, "bool"
-)
-WALLPAPER_PAUSE_BATTERY = Field(
-    ("wallpaper_pause_on_battery",), "バッテリー駆動中は一時停止する", False, "bool"
-)
-WALLPAPER_PAUSE_REMOTE = Field(
-    ("wallpaper_pause_on_remote_desktop",),
-    "リモートデスクトップ接続中は一時停止する",
-    False,
-    "bool",
-)
-WALLPAPER_FOREGROUND_APPS = Field(
-    ("wallpaper_foreground_apps",), "停止対象のEXE名（1行に1つ）", (), "executables"
-)
-WALLPAPER_PLAYBACK = (
-    WALLPAPER_DESKTOP_ONLY,
-    WALLPAPER_PAUSE_BATTERY,
-    WALLPAPER_PAUSE_REMOTE,
-    WALLPAPER_PAUSE_APPS,
-    WALLPAPER_FOREGROUND_APPS,
-)
-FIELDS = {
-    field.path: field
-    for field in (
-        *GENERAL,
-        *TITLE,
-        *GROUP,
-        WALLPAPER_BRIGHTNESS,
-        WALLPAPER_CYCLE,
-        WALLPAPER_PAUSE_COVERED,
-        *WALLPAPER_PLAYBACK,
-    )
-}
+FIELDS = {field.path: field for field in (*GENERAL, *TITLE, *GROUP, *PRODUCT_FIELDS)}
 WEIGHTS = (GROUP[1].path, GROUP[2].path)
 DISABLED = ("single_system_mode", "disabled_systems")
 
