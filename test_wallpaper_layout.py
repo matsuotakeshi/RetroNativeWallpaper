@@ -1,6 +1,13 @@
+import contextlib
+import io
 import unittest
 
-from wallpaper_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grids
+from wallpaper_layout import (
+    build_wallpaper_slots,
+    cover_wallpaper_cell,
+    tile_rectangles,
+    wallpaper_grids,
+)
 
 
 class WallpaperLayoutTests(unittest.TestCase):
@@ -60,3 +67,25 @@ class WallpaperLayoutTests(unittest.TestCase):
         self.assertEqual(cover_wallpaper_cell(4 / 3, 0, 0, 480, 360), (0, 0, 480, 360))
         self.assertEqual(cover_wallpaper_cell(1.306, 0, 0, 480, 360), (0, -4, 480, 368))
         self.assertEqual(cover_wallpaper_cell(2, 0, 0, 480, 360), (-120, 0, 720, 360))
+
+    def test_published_rectangles_keep_failed_slots_and_monitor_origins(self):
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            rects = tile_rectangles(
+                ((2, 1), (1, 3), (1, 1)),
+                [(-800, 0, 800, 400), (0, -100, 300, 500), (300, 0, 640, 480)],
+                [[0, 2], [3], []],
+                {0: 1.0, 2: 1.0, 3: 0.6},
+                4,
+            )
+        self.assertEqual(
+            rects,
+            [(-800, 0, 400, 400), (0, 0, 1, 1), (-400, 0, 400, 400), (0, -100, 300, 500)],
+        )
+        self.assertEqual(
+            log.getvalue().splitlines(),
+            [
+                "[wallpaper] monitor=1 size=800x400 grid=2x1 tiles=[1, 3] aspects=[1.0, 1.0]",
+                "[wallpaper] monitor=2 size=300x500 grid=1x1 tiles=[4] aspects=[0.6]",
+            ],
+        )

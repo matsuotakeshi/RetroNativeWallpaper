@@ -26,7 +26,7 @@ from independent_slots import duration_seconds, run_slot
 from launch_options import load_config
 from process_cleanup import close_job
 from rom_catalog import scan_roms
-from wallpaper_layout import build_wallpaper_slots, cover_wallpaper_cell, wallpaper_grids
+from wallpaper_layout import cover_wallpaper_cell, tile_rectangles, wallpaper_grids
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
 from wallpaper_lists import WallpaperListDialog, WallpaperLists
@@ -1251,26 +1251,7 @@ def run_wallpaper(
                             launch(system, rom, monitor_index)
                 if len(workers) - len(failed) > len(aspects):
                     continue
-                rects = [(0, 0, 1, 1)] * len(workers)
-                for monitor_index, (columns, rows) in enumerate(grids):
-                    x, y, width, height = child_rects[monitor_index]
-                    indices = tile_indices[monitor_index]
-                    if not indices:
-                        continue
-                    rows = min(rows, len(indices))
-                    monitor_aspects = [aspects[index] for index in indices]
-                    for index, (left, top, w, h) in zip(
-                        indices,
-                        build_wallpaper_slots(width, height, monitor_aspects, rows=rows),
-                        strict=True,
-                    ):
-                        rects[index] = (x + left, y + top, w, h)
-                    print(
-                        f"[wallpaper] monitor={monitor_index + 1} size={width}x{height} "
-                        f"grid={columns}x{rows} tiles={[index + 1 for index in indices]} "
-                        f"aspects={[round(a, 3) for a in monitor_aspects]}",
-                        flush=True,
-                    )
+                rects = tile_rectangles(grids, child_rects, tile_indices, aspects, len(workers))
                 geometry.publish(rects)
                 layout_published = True
                 replacing = None
