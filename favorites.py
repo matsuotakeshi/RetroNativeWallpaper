@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 from copy import deepcopy
 from favorite_titles import load_titles, display_title, title_database, choose_roms
+from resource_policy import _resource_group_usage_from_picks, _resource_group_can_add
 
 
 def validate_favorites(data):
@@ -303,9 +304,6 @@ def show_favorites_editor(app_dir, systems_dir, favorites_path, *, parent=None, 
         root.wait_visibility()
         root.grab_set()
         parent.wait_window(root)
-
-
-from resource_policy import _resource_group_usage_from_picks, _resource_group_can_add
 
 
 def load_cycle_favorites(favorites_path, systems, catalogs, failed_roms):
