@@ -47,6 +47,66 @@ def wallpaper_grids(sizes, aspect_groups, maximum, *, max_rows=4, per_monitor=64
     return best_by_total[best_count][1]
 
 
+def fill_initial_grids(
+    sizes,
+    tile_indices,
+    aspects,
+    living,
+    game_by_tile,
+    limit,
+    grid_settings,
+    *,
+    monitor_count,
+    grid_picker,
+    fill_candidates,
+    launch,
+):
+    """Choose initial grids, asking the owning supervisor to launch missing cells."""
+    seed_aspects = [[aspects[index] for index in indices] for indices in tile_indices]
+    grids = grid_picker(sizes, seed_aspects, limit, **grid_settings)
+    wanted = sum(columns * rows for columns, rows in grids)
+    if wanted > len(living):
+        extras = fill_candidates(wanted - len(living))
+        available = len(living) + len(extras)
+        if available < monitor_count:
+            # With fewer titles than displays, reuse titles only for otherwise empty monitors.
+            extras.extend([game_by_tile[living[0]]] * (monitor_count - available))
+            available = monitor_count
+        if available < wanted:
+            grids = grid_picker(sizes, seed_aspects, available, **grid_settings)
+        candidates = iter(extras)
+        for monitor_index, (columns, rows) in enumerate(grids):
+            missing = columns * rows - len(tile_indices[monitor_index])
+            for _ in range(missing):
+                system, rom = next(candidates)
+                launch(system, rom, monitor_index)
+    return grids
+
+
+def redistribute_empty_monitors(
+    tile_indices,
+    tile_events,
+    paused_monitors,
+    *,
+    fallback_game,
+    worker_count,
+    maximum,
+    set_visibility,
+    launch,
+):
+    """Reuse a live tile when possible, otherwise ask the supervisor to start one."""
+    for monitor_index, indices in enumerate(tile_indices):
+        if not indices:
+            donor = max(tile_indices, key=len)
+            if len(donor) > 1:
+                moved = donor.pop()
+                indices.append(moved)
+                set_visibility(tile_events[moved], monitor_index in paused_monitors)
+            elif worker_count() < maximum:
+                system, rom = fallback_game()
+                launch(system, rom, monitor_index)
+
+
 def build_wallpaper_slots(width, height, aspects, rows=None):
     """Choose up to four balanced rows by the total fitted video area."""
     best = None

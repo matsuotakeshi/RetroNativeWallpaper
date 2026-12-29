@@ -1,16 +1,91 @@
 import contextlib
 import io
 import unittest
+from unittest.mock import Mock
 
 from wallpaper_layout import (
     build_wallpaper_slots,
     cover_wallpaper_cell,
+    fill_initial_grids,
+    redistribute_empty_monitors,
     tile_rectangles,
     wallpaper_grids,
 )
 
 
 class WallpaperLayoutTests(unittest.TestCase):
+    def test_initial_grid_recalculates_for_limited_titles_and_launches_in_order(self):
+        sizes = [(1920, 1080), (1920, 1080)]
+        tile_indices = [[0], []]
+        picker = Mock(side_effect=[((2, 1), (2, 1)), ((1, 1), (1, 1))])
+        fill = Mock(return_value=[])
+        launch = Mock()
+        game = ("system", "seed")
+        self.assertEqual(
+            fill_initial_grids(
+                sizes,
+                tile_indices,
+                {0: 1.3},
+                [0],
+                [game],
+                64,
+                {},
+                monitor_count=2,
+                grid_picker=picker,
+                fill_candidates=fill,
+                launch=launch,
+            ),
+            ((1, 1), (1, 1)),
+        )
+        fill.assert_called_once_with(3)
+        self.assertEqual([call.args[2] for call in picker.call_args_list], [64, 2])
+        launch.assert_called_once_with(*game, 1)
+
+    def test_initial_grid_does_not_fetch_extras_when_all_cells_are_filled(self):
+        fill, launch = Mock(), Mock()
+        self.assertEqual(
+            fill_initial_grids(
+                [(800, 600)],
+                [[0]],
+                {0: 1.3},
+                [0],
+                [("s", "rom")],
+                64,
+                {},
+                monitor_count=1,
+                grid_picker=Mock(return_value=((1, 1),)),
+                fill_candidates=fill,
+                launch=launch,
+            ),
+            ((1, 1),),
+        )
+        fill.assert_not_called()
+        launch.assert_not_called()
+
+    def test_redistribution_moves_before_launch_and_respects_live_worker_limit(self):
+        indices = [[0, 1], [], [], []]
+        visibility = Mock()
+        events = [10, 11]
+        game = ("system", "seed")
+
+        def launch(system, rom, monitor):
+            self.assertEqual((system, rom), game)
+            indices[monitor].append(len(events))
+            events.append(12)
+
+        redistribute_empty_monitors(
+            indices,
+            events,
+            {1: "covered"},
+            fallback_game=lambda: game,
+            worker_count=lambda: len(events),
+            maximum=3,
+            set_visibility=visibility,
+            launch=launch,
+        )
+        self.assertEqual(indices, [[0], [1], [2], []])
+        visibility.assert_called_once_with(11, True)
+
     def test_four_games_adapt_to_the_monitor_shape(self):
         aspects = [4 / 3] * 4
         self.assertEqual(
