@@ -68,7 +68,7 @@ def wallpaper_fill_candidates(games, limit, scanned, lists, *, scan):
         scanned[key]
         if key in scanned
         else lists.catalog_games(
-            system, sorted(scan(system), key=lambda path: str(path).casefold())
+            system, sorted(scan(system), key=lambda path: str(path).casefold()), randomize=True
         )
         for key, system in systems.items()
     ]

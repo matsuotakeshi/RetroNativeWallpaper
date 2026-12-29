@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from favorites import save_favorites
 from launch_options import load_config
@@ -217,12 +217,53 @@ class WallpaperConfigurationTests(unittest.TestCase):
                     ]
                 },
             )
-            games, catalogs = configured_games(root, {}, [], [], 1)
+            with patch("wallpaper_lists.random.shuffle"):
+                games, catalogs = configured_games(root, {}, [], [], 1)
             self.assertEqual(games[0][1], first)
             self.assertNotIn("_favorite_startup_input", games[0][0])
             entries = {rom: system for system, rom in next(iter(catalogs.values()))}
             self.assertEqual(entries[second]["_favorite_startup_input"], sequence)
             self.assertNotIn("_favorite_startup_input", entries[normal])
+            with patch("wallpaper_lists.random.shuffle", side_effect=lambda rows: rows.reverse()):
+                games, _ = configured_games(root, {}, [], [], 1)
+            self.assertEqual(games[0][1], second)
+            self.assertEqual(games[0][0]["_favorite_startup_input"], sequence)
             games, _ = configured_games(root, {}, [machine], [second, normal], 2)
             self.assertEqual(games[0][0]["_favorite_startup_input"], sequence)
             self.assertNotIn("_favorite_startup_input", games[1][0])
+
+    def test_automatic_initial_selection_shuffles_ordinary_roms_and_catalog(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "systems").mkdir()
+            system = {
+                "id": "nes",
+                "name": "NES",
+                "core": "nes.dll",
+                "rom_dir": ".",
+                "extensions": [".nes"],
+            }
+            machine = root / "systems/nes.json"
+            machine.write_text(json.dumps(system), encoding="utf-8")
+            roms = [root / f"{name}.nes" for name in ("A", "B", "C", "D")]
+            for rom in roms:
+                rom.touch()
+            WallpaperLists(root).toggle_blacklist(system, roms[3])
+            with patch("wallpaper_lists.random.shuffle"):
+                first, catalogs = configured_games(root, {}, [], [], 64)
+            with patch("wallpaper_lists.random.shuffle", side_effect=lambda rows: rows.reverse()):
+                second, shuffled = configured_games(root, {}, [], [], 64)
+            self.assertEqual(first[0][1], roms[0].resolve())
+            self.assertEqual(second[0][1], roms[2].resolve())
+            self.assertEqual(
+                [rom for _, rom in next(iter(catalogs.values()))],
+                [rom.resolve() for rom in roms[:3]],
+            )
+            self.assertEqual(
+                [rom for _, rom in next(iter(shuffled.values()))],
+                [rom.resolve() for rom in reversed(roms[:3])],
+            )
+            with patch("wallpaper_lists.random.shuffle") as shuffle:
+                fixed, _ = configured_games(root, {}, [machine], [roms[1]], 64)
+            self.assertEqual(fixed[0][1], roms[1].resolve())
+            shuffle.assert_not_called()
