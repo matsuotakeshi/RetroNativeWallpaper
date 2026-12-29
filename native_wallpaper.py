@@ -25,7 +25,13 @@ from independent_slots import duration_seconds, run_slot
 from launch_options import load_config
 from process_cleanup import close_job
 from rom_catalog import scan_roms
-from wallpaper_layout import cover_wallpaper_cell, tile_rectangles, wallpaper_grids
+from wallpaper_layout import (
+    cover_wallpaper_cell,
+    fill_initial_grids,
+    redistribute_empty_monitors,
+    tile_rectangles,
+    wallpaper_grids,
+)
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
 from wallpaper_lists import WallpaperListDialog, WallpaperLists
@@ -1148,42 +1154,33 @@ def run_wallpaper(
                     for index in living
                 }
                 if grids is None:
-                    seed_aspects = [
-                        [aspects[index] for index in indices] for indices in tile_indices
-                    ]
-                    limit = MAX_TILES - len(failed)
-                    grids = wallpaper_grids(sizes, seed_aspects, limit, **grid_settings)
-                    wanted = sum(columns * rows for columns, rows in grids)
-                    if wanted > len(living):
-                        extras = wallpaper_fill_candidates(
-                            games, wanted - len(living), scanned, WallpaperLists(profile)
-                        )
-                        available = len(living) + len(extras)
-                        if available < len(monitors):
-                            # With fewer titles than displays, reuse titles only
-                            # for the otherwise empty monitors.
-                            extras.extend([game_by_tile[living[0]]] * (len(monitors) - available))
-                            available = len(monitors)
-                        if available < wanted:
-                            grids = wallpaper_grids(sizes, seed_aspects, available, **grid_settings)
-                        candidates = iter(extras)
-                        for monitor_index, (columns, rows) in enumerate(grids):
-                            missing = columns * rows - len(tile_indices[monitor_index])
-                            for _ in range(missing):
-                                system, rom = next(candidates)
-                                launch(system, rom, monitor_index)
+                    grids = fill_initial_grids(
+                        sizes,
+                        tile_indices,
+                        aspects,
+                        living,
+                        game_by_tile,
+                        MAX_TILES - len(failed),
+                        grid_settings,
+                        monitor_count=len(monitors),
+                        grid_picker=wallpaper_grids,
+                        fill_candidates=lambda limit: wallpaper_fill_candidates(
+                            games, limit, scanned, WallpaperLists(profile)
+                        ),
+                        launch=launch,
+                    )
                     if len(workers) - len(failed) > len(aspects):
                         continue  # Wait for the extra games before sizing the cells.
-                for monitor_index, indices in enumerate(tile_indices):
-                    if not indices:
-                        donor = max(tile_indices, key=len)
-                        if len(donor) > 1:
-                            moved = donor.pop()
-                            indices.append(moved)
-                            set_visibility(tile_events[moved], monitor_index in paused_monitors)
-                        elif len(workers) < MAX_TILES:
-                            system, rom = game_by_tile[living[0]]
-                            launch(system, rom, monitor_index)
+                redistribute_empty_monitors(
+                    tile_indices,
+                    tile_events,
+                    paused_monitors,
+                    fallback_game=lambda: game_by_tile[living[0]],
+                    worker_count=lambda: len(workers),
+                    maximum=MAX_TILES,
+                    set_visibility=set_visibility,
+                    launch=launch,
+                )
                 if len(workers) - len(failed) > len(aspects):
                     continue
                 rects = tile_rectangles(grids, child_rects, tile_indices, aspects, len(workers))
