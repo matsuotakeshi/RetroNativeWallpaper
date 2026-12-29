@@ -101,6 +101,68 @@ def wallpaper_systems(root, systems_dir):
             yield prepare_system(system, root)
 
 
+def wallpaper_worker_config(config, profile, fps, cycle):
+    """Prepare a private worker config without mutating the persisted profile."""
+    cfg = dict(
+        config,
+        fade_enabled=False,
+        independent_max_fps=fps,
+        save_dir=str(profile / "save"),
+        overlay={"enabled": False, **config.get("overlay", {})},
+    )
+    cfg.update(cycle)
+    for key in ("system_dir", "assets_dir"):
+        if cfg.get(key):
+            cfg[key] = str((profile / cfg[key]).resolve())
+    return cfg
+
+
+def wallpaper_worker_spec(
+    system,
+    rom,
+    index,
+    cfg,
+    cycle,
+    fixed_roms,
+    *,
+    parent,
+    icons,
+    x,
+    y,
+    geometry_tag,
+    log_path,
+    brightness,
+    playback_event,
+    visibility_event,
+    rotation_path,
+    gate,
+    workspace_path,
+    duration_seconds,
+):
+    """Prepare the serializable tile payload; no event or process is owned here."""
+    rotate = bool(cycle["cycle_enabled"] and rom not in fixed_roms and system.get("rom_dir"))
+    return dict(
+        system=system,
+        rom=str(rom),
+        index=index,
+        cfg=dict(cfg, cycle_enabled=rotate),
+        parent=parent,
+        insert_after=icons,
+        rect=(x, y, 1, 1),
+        wallpaper_geometry=geometry_tag,
+        title=rom.stem,
+        log=log_path,
+        brightness=brightness,
+        playback_event=playback_event,
+        visibility_event=visibility_event,
+        duration=duration_seconds(cfg, system=system) if rotate else 0,
+        rotation_due=str(rotation_path) if rotate else None,
+        gate=str(gate),
+        hide_cursor=False,
+        content_dir=str(workspace_path),
+    )
+
+
 def configured_games(root, config, explicit_systems, explicit_roms, limit):
     """Return the seed games and any scanned catalogs for wallpaper auto-fill."""
     from wallpaper_lists import WallpaperLists

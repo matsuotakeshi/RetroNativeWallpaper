@@ -33,7 +33,14 @@ from wallpaper_layout import (
     wallpaper_grids,
 )
 from tile_layout import Geometry, MAX_TILES, resize_tile
-from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
+from wallpaper_config import (
+    configured_games,
+    default_profile,
+    initialize_profile,
+    profile_path,
+    wallpaper_worker_config,
+    wallpaper_worker_spec,
+)
 from wallpaper_lists import WallpaperListDialog, WallpaperLists
 from wallpaper_pause import (
     PlaybackRules,
@@ -896,17 +903,7 @@ def run_wallpaper(
         paused_at = time.monotonic() if pause_reason else None
         if not pause_reason and not KERNEL.SetEvent(active):
             raise RuntimeError("Could not start wallpaper playback.")
-        cfg = dict(
-            config,
-            fade_enabled=False,
-            independent_max_fps=fps,
-            save_dir=str(profile / "save"),
-            overlay={"enabled": False, **config.get("overlay", {})},
-        )
-        cfg.update(cycle)
-        for key in ("system_dir", "assets_dir"):
-            if cfg.get(key):
-                cfg[key] = str((profile / cfg[key]).resolve())
+        cfg = wallpaper_worker_config(config, profile, fps, cycle)
         aspect_paths = []
         game_by_tile = []
         launch_deadlines = []
@@ -970,28 +967,26 @@ def run_wallpaper(
                 if not tile_event:
                     raise ct.WinError(ct.get_last_error())
                 tile_events.append(tile_event)
-            rotate = bool(
-                cycle["cycle_enabled"] and rom not in fixed_roms and system.get("rom_dir")
-            )
-            spec = dict(
-                system=system,
-                rom=str(rom),
-                index=index,
-                cfg=dict(cfg, cycle_enabled=rotate),
+            spec = wallpaper_worker_spec(
+                system,
+                rom,
+                index,
+                cfg,
+                cycle,
+                fixed_roms,
                 parent=parent,
-                insert_after=icons,
-                rect=(x, y, 1, 1),
-                wallpaper_geometry=geometry.tag,
-                title=rom.stem,
-                log=log_path,
+                icons=icons,
+                x=x,
+                y=y,
+                geometry_tag=geometry.tag,
+                log_path=log_path,
                 brightness=brightness,
                 playback_event=playback_event,
                 visibility_event=visibility_event,
-                duration=duration_seconds(cfg, system=system) if rotate else 0,
-                rotation_due=str(rotation_path) if rotate else None,
-                gate=str(gate),
-                hide_cursor=False,
-                content_dir=str(workspace.path),
+                rotation_path=rotation_path,
+                gate=gate,
+                workspace_path=workspace.path,
+                duration_seconds=duration_seconds,
             )
             spec_path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
             command = [sys.executable]

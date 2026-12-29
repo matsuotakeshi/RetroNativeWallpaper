@@ -2,15 +2,95 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock
 
 from favorites import save_favorites
 from launch_options import load_config
 from settings_store import SettingsDocument
-from wallpaper_config import configured_games, initialize_profile, systems_directory
+from wallpaper_config import (
+    configured_games,
+    initialize_profile,
+    systems_directory,
+    wallpaper_worker_config,
+    wallpaper_worker_spec,
+)
 from wallpaper_lists import WallpaperLists
 
 
 class WallpaperConfigurationTests(unittest.TestCase):
+    def test_worker_config_keeps_profile_unchanged_and_resolves_shared_paths(self):
+        profile = Path.cwd()
+        config = {"overlay": {"enabled": True}, "system_dir": "bios", "assets_dir": "assets"}
+        cycle = {"cycle_enabled": True, "cycle_seconds": 60}
+        result = wallpaper_worker_config(config, profile, 20, cycle)
+        self.assertEqual(
+            result,
+            {
+                **config,
+                **cycle,
+                "system_dir": str(profile / "bios"),
+                "assets_dir": str(profile / "assets"),
+                "fade_enabled": False,
+                "independent_max_fps": 20,
+                "save_dir": str(profile / "save"),
+            },
+        )
+        self.assertEqual(config["system_dir"], "bios")
+        self.assertIsNot(result["overlay"], config["overlay"])
+
+    def test_worker_spec_only_samples_duration_for_rotating_titles(self):
+        system = {"id": "nes", "rom_dir": "roms"}
+        rom = Path("Game.nes")
+        cfg = {"cycle_enabled": True}
+        duration = Mock(return_value=42)
+        kwargs = dict(
+            parent=1,
+            icons=2,
+            x=3,
+            y=4,
+            geometry_tag="geometry",
+            log_path="log",
+            brightness=0.5,
+            playback_event="session",
+            visibility_event="tile",
+            rotation_path=Path("rotation"),
+            gate=Path("gate"),
+            workspace_path=Path("workspace"),
+            duration_seconds=duration,
+        )
+        result = wallpaper_worker_spec(system, rom, 0, cfg, cfg, set(), **kwargs)
+        self.assertEqual(
+            result,
+            dict(
+                system=system,
+                rom=str(rom),
+                index=0,
+                cfg={"cycle_enabled": True},
+                parent=1,
+                insert_after=2,
+                rect=(3, 4, 1, 1),
+                wallpaper_geometry="geometry",
+                title="Game",
+                log="log",
+                brightness=0.5,
+                playback_event="session",
+                visibility_event="tile",
+                duration=42,
+                rotation_due="rotation",
+                gate="gate",
+                hide_cursor=False,
+                content_dir="workspace",
+            ),
+        )
+        duration.assert_called_once_with(cfg, system=system)
+        duration.reset_mock()
+        fixed = wallpaper_worker_spec(system, rom, 0, cfg, cfg, {rom}, **kwargs)
+        self.assertFalse(fixed["cfg"]["cycle_enabled"])
+        self.assertIsNone(fixed["rotation_due"])
+        self.assertEqual(fixed["duration"], 0)
+        duration.assert_not_called()
+        self.assertTrue(cfg["cycle_enabled"])
+
     def test_copied_profile_reads_and_edits_only_its_own_json(self):
         with TemporaryDirectory() as folder:
             source = Path(folder) / "saver"
