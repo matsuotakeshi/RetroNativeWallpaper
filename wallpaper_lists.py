@@ -1,6 +1,7 @@
 """Wallpaper-only favorites and blacklist using the Saver document formats."""
 
 from pathlib import Path
+import random
 
 from favorites import favorite_candidates, load_favorites_snapshot
 from file_transaction import file_locks
@@ -28,7 +29,8 @@ class WallpaperLists:
             for key in (system["id"], system.get("name", system["id"]))
         )
 
-    def catalog_games(self, system, paths):
+    def catalog_games(self, system, paths, *, randomize=False):
+        """Return favorites first; optionally shuffle independently within each tier."""
         if "_favorite_startup_input" in system:
             system = system.copy()
             del system["_favorite_startup_input"]
@@ -37,7 +39,11 @@ class WallpaperLists:
             [system], {system["id"]: available}, self.favorites, log=lambda _: None
         )
         preferred_paths = {path for _, path in preferred}
-        return preferred + [(system, path) for path in available if path not in preferred_paths]
+        ordinary = [(system, path) for path in available if path not in preferred_paths]
+        if randomize:
+            random.shuffle(preferred)
+            random.shuffle(ordinary)
+        return preferred + ordinary
 
     def favorite(self, system, rom):
         return bool(
