@@ -42,8 +42,9 @@ from wallpaper_pause import (
     reconcile_monitor_pauses,
 )
 from wallpaper_selection import (
+    due_rotation_candidate,
     wallpaper_fill_candidates as _wallpaper_fill_candidates,
-    wallpaper_rotation_pick,
+    wallpaper_rotation_pick as wallpaper_rotation_pick,
     wallpaper_shuffle_candidates,
     wallpaper_title_key as wallpaper_title_key,
 )
@@ -1230,21 +1231,17 @@ def run_wallpaper(
             elif cycle["cycle_enabled"] and now >= next_rotation:
                 next_rotation = now + 1.0
                 playing = [game_by_tile[index] for index in living]
-                # Serve the longest-waiting tile first when several are due.
-                due = sorted(
-                    (rotation_paths[index].stat().st_mtime_ns, index, monitor_index)
-                    for monitor_index, indices in enumerate(tile_indices)
-                    if monitor_index not in paused_monitors
-                    for index in indices
-                    if rotation_paths[index].is_file()
+                candidate = due_rotation_candidate(
+                    rotation_paths,
+                    tile_indices,
+                    paused_monitors,
+                    game_by_tile,
+                    playing,
+                    failed_roms,
+                    rotation_catalog,
                 )
-                for _, index, monitor_index in due:
-                    system = game_by_tile[index][0]
-                    replacement = wallpaper_rotation_pick(
-                        rotation_catalog(system), playing, failed_roms
-                    )
-                    if replacement is not None:
-                        break
+                if candidate is not None:
+                    index, monitor_index, replacement = candidate
             if replacement is not None:
                 current = game_by_tile[index]
                 replacing = (index, monitor_index, current, manual)

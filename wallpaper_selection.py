@@ -21,6 +21,31 @@ def wallpaper_rotation_pick(catalog, playing, failed_roms):
     return random.choice(candidates) if candidates else None
 
 
+def due_rotation_candidate(
+    rotation_paths,
+    tile_indices,
+    paused_monitors,
+    game_by_tile,
+    playing,
+    failed_roms,
+    rotation_catalog,
+):
+    """Serve the longest-waiting visible tile with an available replacement."""
+    due = sorted(
+        (rotation_paths[index].stat().st_mtime_ns, index, monitor_index)
+        for monitor_index, indices in enumerate(tile_indices)
+        if monitor_index not in paused_monitors
+        for index in indices
+        if rotation_paths[index].is_file()
+    )
+    for _, index, monitor_index in due:
+        system = game_by_tile[index][0]
+        replacement = wallpaper_rotation_pick(rotation_catalog(system), playing, failed_roms)
+        if replacement is not None:
+            return index, monitor_index, replacement
+    return None
+
+
 def wallpaper_shuffle_candidates(catalog, playing, failed_roms):
     used = {rom for _, rom in playing}
     titles = {wallpaper_title_key(system, rom) for system, rom in playing}
