@@ -219,7 +219,7 @@ def configured_games(root, config, explicit_systems, explicit_roms, limit):
     catalogs = {}
     for system in wallpaper_systems(root, systems_directory(root, config)):
         catalog = lists.catalog_games(
-            system, sorted(scan_roms(system), key=lambda path: str(path).casefold())
+            system, sorted(scan_roms(system), key=lambda path: str(path).casefold()), randomize=True
         )
         if catalog:
             catalogs[system["_config_path"]] = catalog

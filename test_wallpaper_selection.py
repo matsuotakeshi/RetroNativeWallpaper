@@ -79,7 +79,9 @@ class WallpaperSelectionTests(unittest.TestCase):
             paths = [root / "Zeta.sfc", root / "Delta.sfc"]
             scan = Mock(return_value=paths)
             lists = Mock()
-            lists.catalog_games.side_effect = lambda system, rows: [(system, row) for row in rows]
+            lists.catalog_games.side_effect = lambda system, rows, **kwargs: [
+                (system, row) for row in rows
+            ]
             extras = wallpaper_fill_candidates(games, 3, {"nes": existing}, lists, scan=scan)
             self.assertEqual(
                 extras,
@@ -90,4 +92,4 @@ class WallpaperSelectionTests(unittest.TestCase):
                 ],
             )
             scan.assert_called_once_with(second)
-            lists.catalog_games.assert_called_once_with(second, sorted(paths))
+            lists.catalog_games.assert_called_once_with(second, sorted(paths), randomize=True)
