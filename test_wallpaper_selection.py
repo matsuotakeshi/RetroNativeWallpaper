@@ -1,9 +1,11 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 from wallpaper_selection import (
+    due_rotation_candidate,
     wallpaper_fill_candidates,
     wallpaper_rotation_pick,
     wallpaper_shuffle_candidates,
@@ -20,6 +22,32 @@ class WallpaperSelectionTests(unittest.TestCase):
         catalog = [*playing, (system, Path("Game (Japan).nes")), (system, failed), candidate]
         self.assertEqual(wallpaper_rotation_pick(catalog, playing, {failed}), candidate)
         self.assertIsNone(wallpaper_rotation_pick(catalog[:-1], playing, {failed}))
+
+    def test_due_rotation_skips_paused_and_unavailable_tiles_in_wait_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            paths = [root / str(index) for index in range(5)]
+            systems = [{"id": str(index)} for index in range(5)]
+            games = {index: (system, root / f"game{index}") for index, system in enumerate(systems)}
+            for index, seconds in ((0, 30), (1, 10), (2, 10), (3, 1)):
+                paths[index].touch()
+                os.utime(paths[index], ns=(seconds * 10**9, seconds * 10**9))
+            replacement = (systems[2], root / "replacement")
+            catalog = Mock(side_effect=[[], [replacement]])
+            self.assertEqual(
+                due_rotation_candidate(
+                    paths, [[0, 2, 1, 4], [3]], {1}, games, list(games.values()), set(), catalog
+                ),
+                (2, 0, replacement),
+            )
+            self.assertEqual([call.args[0] for call in catalog.call_args_list], systems[1:3])
+            catalog.reset_mock()
+            self.assertIsNone(
+                due_rotation_candidate(
+                    paths, [[4], [0, 1, 2, 3]], {1}, games, list(games.values()), set(), catalog
+                )
+            )
+            catalog.assert_not_called()
 
     def test_shuffle_excludes_duplicate_titles_without_changing_input(self):
         system = {"id": "nes"}
