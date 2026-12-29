@@ -3,7 +3,12 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from settings_store import updated_config
-from wallpaper_pause import PlaybackRules, WindowsPlaybackState, reconcile_monitor_pauses
+from wallpaper_pause import (
+    PlaybackRules,
+    WindowsPlaybackState,
+    apply_session_pause,
+    reconcile_monitor_pauses,
+)
 
 
 class WallpaperPauseTests(unittest.TestCase):
@@ -14,6 +19,36 @@ class WallpaperPauseTests(unittest.TestCase):
         self.state.is_desktop.return_value = False
         self.state.process_name.return_value = "NotePad.EXE"
         self.layout = SimpleNamespace(monitors=((0, 0, 1920, 1080), (1920, 0, 4480, 1080)))
+
+    def test_session_pause_reason_change_and_resume_preserve_deadline_identity(self):
+        kernel = Mock()
+        clock = Mock(side_effect=[10.0, 18.0])
+        deadlines = [15.0, 20.0]
+        original = deadlines
+        paused_at = apply_session_pause("battery power", None, deadlines, 42, kernel, clock)
+        self.assertEqual(paused_at, 10.0)
+        self.assertEqual(deadlines, [15.0, 20.0])
+        paused_at = apply_session_pause("display power", paused_at, deadlines, 42, kernel, clock)
+        self.assertEqual(paused_at, 10.0)
+        self.assertEqual(clock.call_count, 1)
+        paused_at = apply_session_pause(None, paused_at, deadlines, 42, kernel, clock)
+        self.assertIsNone(paused_at)
+        self.assertIs(deadlines, original)
+        self.assertEqual(deadlines, [23.0, 28.0])
+        self.assertEqual(kernel.ResetEvent.call_count, 2)
+        kernel.SetEvent.assert_called_once_with(42)
+
+    def test_session_pause_failure_does_not_change_startup_deadlines_or_clock(self):
+        for reason in (None, "display power"):
+            with self.subTest(reason=reason):
+                kernel = Mock()
+                kernel.SetEvent.return_value = kernel.ResetEvent.return_value = False
+                clock = Mock()
+                deadlines = [15.0, 20.0]
+                with self.assertRaisesRegex(RuntimeError, "playback state"):
+                    apply_session_pause(reason, 10.0, deadlines, 42, kernel, clock)
+                self.assertEqual(deadlines, [15.0, 20.0])
+                clock.assert_not_called()
 
     def test_monitor_pause_changes_apply_in_order_and_keep_unchanged_tiles(self):
         previous = {0: "covered", 1: "covered"}

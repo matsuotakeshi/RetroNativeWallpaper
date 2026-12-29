@@ -59,6 +59,25 @@ class PlaybackRules:
         return None, None
 
 
+def apply_session_pause(reason, paused_at, launch_deadlines, active, kernel, monotonic):
+    """Change the borrowed playback event and exclude paused time from startup deadlines.
+
+    The supervisor owns the event and commits the new reason only on success.
+    Changing one nonempty reason to another must not reset the pause start.
+    """
+    update = kernel.ResetEvent if reason else kernel.SetEvent
+    if not update(active):
+        raise RuntimeError("Could not change the wallpaper playback state.")
+    print(f"[wallpaper] {'paused: ' + reason if reason else 'resumed'}", flush=True)
+    if reason and paused_at is None:
+        paused_at = monotonic()
+    elif not reason and paused_at is not None:
+        delay = monotonic() - paused_at
+        launch_deadlines[:] = [deadline + delay for deadline in launch_deadlines]
+        paused_at = None
+    return paused_at
+
+
 def reconcile_monitor_pauses(current, paused_monitors, tile_indices, tile_events, set_visibility):
     """Apply only changed pause membership; the caller commits state after success."""
     for monitor_index in sorted(current.keys() ^ paused_monitors.keys()):

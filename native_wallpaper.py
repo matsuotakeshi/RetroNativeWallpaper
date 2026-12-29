@@ -29,7 +29,12 @@ from wallpaper_layout import cover_wallpaper_cell, tile_rectangles, wallpaper_gr
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
 from wallpaper_lists import WallpaperListDialog, WallpaperLists
-from wallpaper_pause import PlaybackRules, WindowsPlaybackState, reconcile_monitor_pauses
+from wallpaper_pause import (
+    PlaybackRules,
+    WindowsPlaybackState,
+    apply_session_pause,
+    reconcile_monitor_pauses,
+)
 from wallpaper_selection import (
     wallpaper_fill_candidates as _wallpaper_fill_candidates,
     wallpaper_rotation_pick,
@@ -1053,16 +1058,9 @@ def run_wallpaper(
             if track_monitors and not reason and (check_monitors or pause_reason):
                 refresh_monitor_pauses()
             if reason != pause_reason:
-                update = KERNEL.ResetEvent if reason else KERNEL.SetEvent
-                if not update(active):
-                    raise RuntimeError("Could not change the wallpaper playback state.")
-                print(f"[wallpaper] {'paused: ' + reason if reason else 'resumed'}", flush=True)
-                if reason and paused_at is None:
-                    paused_at = time.monotonic()
-                elif not reason and paused_at is not None:
-                    delay = time.monotonic() - paused_at
-                    launch_deadlines[:] = [deadline + delay for deadline in launch_deadlines]
-                    paused_at = None
+                paused_at = apply_session_pause(
+                    reason, paused_at, launch_deadlines, active, KERNEL, time.monotonic
+                )
                 pause_reason = reason
             if list_dialog is not None:
                 list_dialog.pump()
