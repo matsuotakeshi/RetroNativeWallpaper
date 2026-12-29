@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from settings_store import updated_config
-from wallpaper_pause import PlaybackRules, WindowsPlaybackState
+from wallpaper_pause import PlaybackRules, WindowsPlaybackState, reconcile_monitor_pauses
 
 
 class WallpaperPauseTests(unittest.TestCase):
@@ -14,6 +14,29 @@ class WallpaperPauseTests(unittest.TestCase):
         self.state.is_desktop.return_value = False
         self.state.process_name.return_value = "NotePad.EXE"
         self.layout = SimpleNamespace(monitors=((0, 0, 1920, 1080), (1920, 0, 4480, 1080)))
+
+    def test_monitor_pause_changes_apply_in_order_and_keep_unchanged_tiles(self):
+        previous = {0: "covered", 1: "covered"}
+        current = {1: "foreground window", 2: "covered"}
+        set_visibility = Mock()
+        reconcile_monitor_pauses(
+            current, previous, [[0, 1], [2], [3]], [10, 11, 12, 13], set_visibility
+        )
+        self.assertEqual(
+            [call.args for call in set_visibility.call_args_list],
+            [(10, False), (11, False), (13, True)],
+        )
+        self.assertEqual(previous, {0: "covered", 1: "covered"})
+        self.assertEqual(current, {1: "foreground window", 2: "covered"})
+
+    def test_monitor_pause_failure_preserves_caller_state(self):
+        previous = {0: "covered"}
+        current = {1: "covered"}
+        set_visibility = Mock(side_effect=OSError("event failure"))
+        with self.assertRaisesRegex(OSError, "event failure"):
+            reconcile_monitor_pauses(current, previous, [[0], [1]], [10, 11], set_visibility)
+        set_visibility.assert_called_once_with(10, False)
+        self.assertEqual(previous, {0: "covered"})
 
     def test_legacy_profile_has_no_additional_pause_rules(self):
         config = {"wallpaper_pause_when_covered": True}

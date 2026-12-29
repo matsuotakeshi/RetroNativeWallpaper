@@ -29,7 +29,7 @@ from wallpaper_layout import cover_wallpaper_cell, tile_rectangles, wallpaper_gr
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import configured_games, default_profile, initialize_profile, profile_path
 from wallpaper_lists import WallpaperListDialog, WallpaperLists
-from wallpaper_pause import PlaybackRules, WindowsPlaybackState
+from wallpaper_pause import PlaybackRules, WindowsPlaybackState, reconcile_monitor_pauses
 from wallpaper_selection import (
     wallpaper_fill_candidates as _wallpaper_fill_candidates,
     wallpaper_rotation_pick,
@@ -927,18 +927,9 @@ def run_wallpaper(
                 )
             if focused_monitor is not None:
                 current.setdefault(focused_monitor, "foreground window")
-            for monitor_index in sorted(current.keys() ^ paused_monitors.keys()):
-                obscured = monitor_index in current
-                for index in tile_indices[monitor_index]:
-                    set_visibility(tile_events[index], obscured)
-                change = (
-                    f"paused: {current[monitor_index]}"
-                    if obscured
-                    else "resumed: uncovered"
-                    if paused_monitors[monitor_index] == "covered"
-                    else "resumed: desktop visible"
-                )
-                print(f"[wallpaper] monitor={monitor_index + 1} {change}", flush=True)
+            reconcile_monitor_pauses(
+                current, paused_monitors, tile_indices, tile_events, set_visibility
+            )
             paused_monitors = current
 
         track_monitors = visibility is not None or rules.desktop_only

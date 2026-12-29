@@ -59,6 +59,22 @@ class PlaybackRules:
         return None, None
 
 
+def reconcile_monitor_pauses(current, paused_monitors, tile_indices, tile_events, set_visibility):
+    """Apply only changed pause membership; the caller commits state after success."""
+    for monitor_index in sorted(current.keys() ^ paused_monitors.keys()):
+        obscured = monitor_index in current
+        for index in tile_indices[monitor_index]:
+            set_visibility(tile_events[index], obscured)
+        change = (
+            f"paused: {current[monitor_index]}"
+            if obscured
+            else "resumed: uncovered"
+            if paused_monitors[monitor_index] == "covered"
+            else "resumed: desktop visible"
+        )
+        print(f"[wallpaper] monitor={monitor_index + 1} {change}", flush=True)
+
+
 class PowerStatus(ct.Structure):
     _fields_ = [
         ("ac_line", wt.BYTE),
