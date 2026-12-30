@@ -1,12 +1,13 @@
 import contextlib
 import io
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from wallpaper_layout import (
     build_wallpaper_slots,
     cover_wallpaper_cell,
     fill_initial_grids,
+    limit_initial_games,
     redistribute_empty_monitors,
     tile_rectangles,
     wallpaper_grids,
@@ -14,6 +15,22 @@ from wallpaper_layout import (
 
 
 class WallpaperLayoutTests(unittest.TestCase):
+    def test_initial_game_limit_preserves_fixed_rom_startup_policy(self):
+        games = ["a", "b", "c"]
+        with patch("builtins.print") as output:
+            self.assertIs(limit_initial_games(games, 3, {}, first_layout=True), games)
+            with self.assertRaisesRegex(ValueError, "requested ROM count exceeds"):
+                limit_initial_games(games, 2, {}, first_layout=True)
+            self.assertEqual(
+                limit_initial_games(games, 2, {"catalog": []}, first_layout=True), ["a", "b"]
+            )
+            output.assert_not_called()
+            self.assertEqual(limit_initial_games(games, 2, {}, first_layout=False), ["a", "b"])
+        output.assert_called_once_with(
+            "[wallpaper] showing 2 of 3 requested ROMs on the current displays", flush=True
+        )
+        self.assertEqual(games, ["a", "b", "c"])
+
     def test_initial_grid_recalculates_for_limited_titles_and_launches_in_order(self):
         sizes = [(1920, 1080), (1920, 1080)]
         tile_indices = [[0], []]

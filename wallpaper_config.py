@@ -232,3 +232,43 @@ def configured_games(root, config, explicit_systems, explicit_roms, limit):
             f"No enabled software-rendered system with ROMs. Open the wallpaper settings: {root}"
         )
     return games, catalogs
+
+
+def display_settings(config):
+    from settings_store import FIELDS
+    from tile_layout import MAX_TILES
+
+    values = (
+        ("independent_max_fps", 30),
+        ("tile_rows", 0),
+        ("max_slots_per_monitor", MAX_TILES),
+        ("wallpaper_brightness", 100),
+        ("wallpaper_pause_when_covered", True),
+    )
+    return [FIELDS[(key,)].parse(config.get(key, default)) for key, default in values]
+
+
+def wallpaper_cycle_settings(config):
+    from settings_store import FIELDS, get_value
+
+    enabled = FIELDS[("cycle_enabled",)].parse(config.get("cycle_enabled", False))
+    values = {"cycle_enabled": enabled}
+    if enabled:
+        for name in ("cycle_seconds", "independent_jitter_seconds"):
+            field = FIELDS[(name,)]
+            values[name] = field.parse(get_value(config, field))
+    return values
+
+
+def load_wallpaper_settings(profile, config_path, explicit_systems, explicit_roms, limit):
+    """Validate the whole profile before selecting games for a new session."""
+    from wallpaper_pause import PlaybackRules
+
+    config = load_config(config_path)
+    display_settings(config)
+    wallpaper_cycle_settings(config)
+    PlaybackRules.from_config(config)
+    if not isinstance(config.get("overlay", {}), dict):
+        raise ValueError("overlay must be a JSON object.")
+    games, scanned = configured_games(profile, config, explicit_systems, explicit_roms, limit)
+    return config, games, scanned
