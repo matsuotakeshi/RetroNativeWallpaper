@@ -9,8 +9,11 @@ from launch_options import load_config
 from settings_store import SettingsDocument
 from wallpaper_config import (
     configured_games,
+    display_settings,
     initialize_profile,
+    load_wallpaper_settings,
     systems_directory,
+    wallpaper_cycle_settings,
     wallpaper_worker_config,
     wallpaper_worker_spec,
 )
@@ -18,6 +21,34 @@ from wallpaper_lists import WallpaperLists
 
 
 class WallpaperConfigurationTests(unittest.TestCase):
+    def test_display_and_cycle_settings_are_independent_of_native_window(self):
+        self.assertEqual(display_settings({}), [30, 0, 64, 100, True])
+        self.assertEqual(wallpaper_cycle_settings({}), {"cycle_enabled": False})
+        self.assertEqual(
+            wallpaper_cycle_settings({"cycle_enabled": True}),
+            {"cycle_enabled": True, "cycle_seconds": 240, "independent_jitter_seconds": 60},
+        )
+
+    def test_reload_validates_before_rescanning_games(self):
+        cfg = {"overlay": []}
+        profile = Path("profile")
+        config_path = profile / "config.json"
+        with (
+            patch("wallpaper_config.load_config", return_value=cfg),
+            patch("wallpaper_config.configured_games") as choose,
+        ):
+            with self.assertRaisesRegex(ValueError, "overlay must be a JSON object"):
+                load_wallpaper_settings(profile, config_path, [], [], 64)
+            choose.assert_not_called()
+            cfg["overlay"] = {}
+            games, scanned = [("system", "rom")], {"catalog": []}
+            choose.return_value = games, scanned
+            result = load_wallpaper_settings(profile, config_path, [], [], 64)
+        self.assertIs(result[0], cfg)
+        self.assertIs(result[1], games)
+        self.assertIs(result[2], scanned)
+        choose.assert_called_once_with(profile, cfg, [], [], 64)
+
     def test_worker_config_keeps_profile_unchanged_and_resolves_shared_paths(self):
         profile = Path.cwd()
         config = {"overlay": {"enabled": True}, "system_dir": "bios", "assets_dir": "assets"}

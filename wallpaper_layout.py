@@ -6,6 +6,22 @@ from statistics import median
 from screen_layout import fit_inside
 
 
+def limit_initial_games(games, capacity, scanned, *, first_layout):
+    """Keep fixed-ROM startup strict; allow truncation after a display change."""
+    if len(games) > capacity:
+        if not scanned:
+            if first_layout:
+                raise ValueError(
+                    "The requested ROM count exceeds max_slots_per_monitor across these displays."
+                )
+            print(
+                f"[wallpaper] showing {capacity} of {len(games)} requested ROMs on the current displays",
+                flush=True,
+            )
+        games = games[:capacity]
+    return games
+
+
 def _wallpaper_grid_options(width, height, aspect, minimum, maximum, max_rows):
     choices = {}
     for rows in range(1, min(max_rows, height, maximum) + 1):

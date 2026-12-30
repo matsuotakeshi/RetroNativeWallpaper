@@ -22,19 +22,21 @@ from app_version import APP_VERSION
 from desktop_launch import _object_name
 from diagnostic_io import _DiagnosticStream
 from independent_slots import duration_seconds, run_slot
-from launch_options import load_config
 from process_cleanup import close_job
 from rom_catalog import scan_roms
 from wallpaper_layout import (
     cover_wallpaper_cell,
     fill_initial_grids,
+    limit_initial_games,
     redistribute_empty_monitors,
     tile_rectangles,
     wallpaper_grids,
 )
 from tile_layout import Geometry, MAX_TILES, resize_tile
 from wallpaper_config import (
-    configured_games,
+    display_settings as display_settings,
+    load_wallpaper_settings,
+    wallpaper_cycle_settings as wallpaper_cycle_settings,
     default_profile,
     initialize_profile,
     profile_path,
@@ -808,31 +810,6 @@ def wallpaper_logging(path):
             sys.stdout, sys.stderr = stdout, stderr
 
 
-def display_settings(config):
-    from settings_store import FIELDS
-
-    values = (
-        ("independent_max_fps", 30),
-        ("tile_rows", 0),
-        ("max_slots_per_monitor", MAX_TILES),
-        ("wallpaper_brightness", 100),
-        ("wallpaper_pause_when_covered", True),
-    )
-    return [FIELDS[(key,)].parse(config.get(key, default)) for key, default in values]
-
-
-def wallpaper_cycle_settings(config):
-    from settings_store import FIELDS, get_value
-
-    enabled = FIELDS[("cycle_enabled",)].parse(config.get("cycle_enabled", False))
-    values = {"cycle_enabled": enabled}
-    if enabled:
-        for name in ("cycle_seconds", "independent_jitter_seconds"):
-            field = FIELDS[(name,)]
-            values[name] = field.parse(get_value(config, field))
-    return values
-
-
 def run_wallpaper(
     games,
     deadline,
@@ -865,17 +842,7 @@ def run_wallpaper(
     )
     grid_settings = {"max_rows": min(rows or 4, 4), "per_monitor": cap}
     capacity = cap * len(monitors)
-    if len(games) > capacity:
-        if not scanned:
-            if first_layout:
-                raise ValueError(
-                    "The requested ROM count exceeds max_slots_per_monitor across these displays."
-                )
-            print(
-                f"[wallpaper] showing {capacity} of {len(games)} requested ROMs on the current displays",
-                flush=True,
-            )
-        games = games[:capacity]
+    games = limit_initial_games(games, capacity, scanned, first_layout=first_layout)
     job = saver._create_worker_job_object()
     if not job:
         raise RuntimeError("Could not create the wallpaper worker Job.")
@@ -1334,14 +1301,9 @@ def supervise(args):
     from ui_text import configure
 
     def reload_settings():
-        config = load_config(config_path)
-        display_settings(config)
-        wallpaper_cycle_settings(config)
-        PlaybackRules.from_config(config)
-        if not isinstance(config.get("overlay", {}), dict):
-            raise ValueError("overlay must be a JSON object.")
-        games, scanned = configured_games(profile, config, args.system_config, args.rom, MAX_TILES)
-        return config, games, scanned
+        return load_wallpaper_settings(
+            profile, config_path, args.system_config, args.rom, MAX_TILES
+        )
 
     settings = reload_settings()
     deadline = time.monotonic() + args.seconds if args.seconds is not None else math.inf
