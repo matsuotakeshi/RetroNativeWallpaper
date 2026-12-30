@@ -488,9 +488,7 @@ class SettingsDialog:
                 changes[("tile_rows",)]
             )
         plans = self.system_editor.plans()
-        documents = [(self.document, changes)] + [
-            (draft.document, edits) for draft, edits in plans
-        ]
+        documents = [(self.document, changes)] + [(draft.document, edits) for draft, edits in plans]
         preflight_documents(documents)
         return changes, plans
 
@@ -511,9 +509,7 @@ class SettingsDialog:
             draft.accept_saved()
             if backup:
                 saved.append(str(draft.document.path))
-                if not self.wallpaper and any(
-                    path[0] in (*SCAN_KEYS, "enabled") for path in edits
-                ):
+                if not self.wallpaper and any(path[0] in (*SCAN_KEYS, "enabled") for path in edits):
                     self.catalog_needs_update = True
 
     def ok(self):
