@@ -6,6 +6,8 @@ RetroNativeWallpaper runs retro games silently as live wallpaper behind the Wind
 
 RetroNativeWallpaper began as a branch of [RetroNativeSaver](https://github.com/matsuotakeshi/RetroNativeSaver). It has its own Windows executables, settings profile, and releases.
 
+Current version: **v0.2.0**.
+
 ## Get started
 
 1. Extract the Windows x64 ZIP. Keep both EXE files and the `_internal` folder together.

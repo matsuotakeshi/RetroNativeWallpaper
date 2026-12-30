@@ -6,6 +6,8 @@ Windowsのデスクトップアイコンの背後に、レトロゲームを無�
 
 [RetroNativeSaver](https://github.com/matsuotakeshi/RetroNativeSaver)から派生した壁紙版です。壁紙本体、設定アプリ、設定プロファイル、リリースは壁紙版専用です。
 
+現在の版は **v0.2.0** です。
+
 ## 使い始める
 
 1. Windows x64版のZIPを展開し、2つのEXEと `_internal` フォルダーを同じ場所に置きます。
